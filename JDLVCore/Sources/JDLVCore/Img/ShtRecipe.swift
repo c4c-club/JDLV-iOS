@@ -63,28 +63,30 @@ public struct ShtImgRecipe: Equatable {
         guard let data = json.data(using: .utf8),
               let obj = (try? JSONSerialization.jsonObject(with: data, options: [])) as? [String: Any]
         else { return nil }
-        var r = ShtImgRecipe(
-            recipeVersion: 1, host: key, headers: [:], refererTemplate: nil,
-            urlRewriteMode: "none", rewriteRules: [],
-            retryAfterSeconds: 0, maxConcurrency: 2, challenge: nil)
+        // 局部收集（属性全 let；校验失败一律 return nil，末尾一次性构造）
+        var headers: [String: String] = [:]
+        var refererTemplate: String? = nil
+        var urlRewriteMode = "none"
+        var rewriteRules: [ShtRewriteRule] = []
+        var retryAfterSeconds = 0
+        var maxConcurrency = 2
+        var challenge: String? = nil
         // headers（白名单 + 去重 + 禁用词 + CR/LF）
         if let hs = obj["headers"] as? [String: Any] {
-            var out: [String: String] = [:]
             for (name, value) in hs {
                 guard let v = value as? String else { return nil }
                 guard let canonical = canonicalHeaderName(name) else { return nil }
-                if out[canonical] != nil { return nil }              // 规范化后重复
+                if headers[canonical] != nil { return nil }          // 规范化后重复
                 if v.contains("\r") || v.contains("\n") { return nil }
                 if containsForbiddenMaterial(name) || containsForbiddenMaterial(v) { return nil }
                 if canonical == "Referer", !isValidHttpUrl(v) { return nil }
-                out[canonical] = v
+                headers[canonical] = v
             }
-            r.headers = out
         }
         // referer_template
         if let tpl = obj["referer_template"] as? String {
             guard isValidRefererTemplate(tpl) else { return nil }
-            r.refererTemplate = tpl
+            refererTemplate = tpl
         }
         // egress（模式合法性；profile 语义 app 不消费）
         if let egress = obj["egress"] as? [String: Any],
@@ -100,7 +102,6 @@ public struct ShtImgRecipe: Equatable {
             case "none":
                 if !rulesRaw.isEmpty { return nil }
             case "same_registrable_domain":
-                var rules: [ShtRewriteRule] = []
                 for raw in rulesRaw {
                     guard let from = raw["from_host"] as? String,
                           let to = raw["to_host"] as? String,
@@ -109,10 +110,9 @@ public struct ShtImgRecipe: Equatable {
                     else { return nil }
                     if reason.contains("\r") || reason.contains("\n") { return nil }
                     guard registrableDomain(f) == registrableDomain(t) else { return nil }
-                    rules.append(ShtRewriteRule(fromHost: f, toHost: t, reason: reason))
+                    rewriteRules.append(ShtRewriteRule(fromHost: f, toHost: t, reason: reason))
                 }
-                r.urlRewriteMode = mode
-                r.rewriteRules = rules
+                urlRewriteMode = mode
             default:
                 return nil
             }
@@ -121,22 +121,27 @@ public struct ShtImgRecipe: Equatable {
         if let lim = obj["limits"] as? [String: Any] {
             if let ra = lim["retry_after_seconds"] as? Int {
                 guard ra >= 0, ra <= 86_400 else { return nil }
-                r.retryAfterSeconds = ra
+                retryAfterSeconds = ra
             } else if let ra = lim["retry_after_seconds"] as? Int64 {
                 guard ra >= 0, ra <= 86_400 else { return nil }
-                r.retryAfterSeconds = Int(ra)
+                retryAfterSeconds = Int(ra)
             }
             if let mc = lim["max_concurrency"] as? Int {
                 guard mc >= 1, mc <= 4 else { return nil }
-                r.maxConcurrency = mc
+                maxConcurrency = mc
             }
         }
         // challenge
         if let ch = obj["challenge"] as? String {
             guard ch == "cf" else { return nil }
-            r.challenge = ch
+            challenge = ch
         }
-        return r
+        return ShtImgRecipe(
+            recipeVersion: 1, host: key, headers: headers,
+            refererTemplate: refererTemplate,
+            urlRewriteMode: urlRewriteMode, rewriteRules: rewriteRules,
+            retryAfterSeconds: retryAfterSeconds, maxConcurrency: maxConcurrency,
+            challenge: challenge)
     }
 
     // MARK: Referer 模板渲染（render_referer 对位；app 侧 threadUrl/tid 必需，
