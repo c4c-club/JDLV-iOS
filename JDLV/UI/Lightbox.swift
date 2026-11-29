@@ -73,9 +73,10 @@ struct Lightbox: View {
     private var pager: some View {
         TabView(selection: $index) {
             ForEach(urls.indices, id: \.self) { i in
-                ZoomableImage(url: urls[i], imgCtx: imgCtx,
+                ZoomableImage(url: urls[i],
                               onPrev: { go(-1) },
-                              onNext: { go(1) })
+                              onNext: { go(1) },
+                              imgCtx: imgCtx)
                     .tag(i)
             }
         }
