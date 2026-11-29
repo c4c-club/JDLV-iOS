@@ -169,7 +169,7 @@ final class QIntegrationTests: XCTestCase {
         "director_id VARCHAR(32), director_name VARCHAR(128), publisher_id VARCHAR(32), " +
         "publisher_name VARCHAR(128), series_id VARCHAR(32), series_name VARCHAR(128), " +
         "cover_url TEXT, thumb_url TEXT, summary TEXT, detail_fetched TINYINT, " +
-        "images_downloaded TINYINT, FULLTEXT KEY ftx_movies (title, number)) " +
+        "images_downloaded TINYINT, FULLTEXT KEY ft_movies_title (title, origin_title)) " +
         "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
 
     static let movieTagsDDL =
@@ -228,11 +228,12 @@ final class QIntegrationTests: XCTestCase {
         "cat_name VARCHAR(64), board VARCHAR(32), board_name VARCHAR(64), " +
         "`type` VARCHAR(32), post_date DATETIME, last_checked DATETIME, magnet_count INT, " +
         "article_words INT, paywalled TINYINT, author VARCHAR(128), article MEDIUMTEXT, " +
-        "FULLTEXT KEY ftx_sht_threads (title)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+        "FULLTEXT KEY ft_threads_search (title, `type`, board_name)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
 
+    // ★ R8: 新库 sht magnets 无 name/size（hash,tid,first_seen,link）
     static let shtMagnetsDDL =
-        "CREATE TABLE sht_magnets (tid BIGINT UNSIGNED, hash VARCHAR(64), name VARCHAR(255), " +
-        "size VARCHAR(32), first_seen DATETIME, link TEXT, PRIMARY KEY(tid, hash))"
+        "CREATE TABLE sht_magnets (tid BIGINT UNSIGNED, hash VARCHAR(64), " +
+        "first_seen DATETIME, link TEXT, PRIMARY KEY(tid, hash))"
 
     static let shtThreadImagesDDL =
         "CREATE TABLE sht_thread_images (tid BIGINT UNSIGNED, url VARCHAR(255), " +
@@ -249,12 +250,24 @@ final class QIntegrationTests: XCTestCase {
     static let shtSemMetaDDL =
         "CREATE TABLE sht_sem_meta (id INT PRIMARY KEY, name VARCHAR(64), dim INT, path VARCHAR(255))"
 
+    // ★ R8: 新库榜单族（ranking_lists 46 行小表 / ranking_current 当前条目）
+    static let rankingListsDDL =
+        "CREATE TABLE ranking_lists (id VARCHAR(64) PRIMARY KEY, family VARCHAR(32), " +
+        "label VARCHAR(128), sort_order INT, enabled TINYINT)"
+
+    static let rankingCurrentDDL =
+        "CREATE TABLE ranking_current (list_id VARCHAR(64), `rank` INT, " +
+        "entity_kind VARCHAR(16), entity_id VARCHAR(64), number VARCHAR(64), " +
+        "title VARCHAR(255), snapshot_id BIGINT, updated_at VARCHAR(32), " +
+        "PRIMARY KEY(list_id, `rank`))"
+
     static var schemaStatements: [String] {
         [
             moviesDDL, movieTagsDDL, movieActorsDDL, actorsDDL, magnetsDDL,
             movieImagesDDL, rankingsDDL, makersDDL, codesDDL, articlesDDL,
             articleMoviesDDL, hotReviewsDDL, shtThreadsDDL, shtMagnetsDDL,
             shtThreadImagesDDL, shtThreadEd2kDDL, shtThreadVideosDDL, shtSemMetaDDL,
+            rankingListsDDL, rankingCurrentDDL,
         ]
     }
 
@@ -413,12 +426,13 @@ final class QIntegrationTests: XCTestCase {
                 "(1004,'Photo Thread Four','台湾论坛','tw','台湾论坛','图片区','2025-04-10 08:00:00',NULL,0,50,0,'userD',NULL)," +
                 "(1005,'字幕发布 Five','有码原创','tc','亚洲无码原创','字幕','2025-03-20 07:00:00','2025-03-21 07:00:00',0,80,0,'userE','字幕说明文本')," +
                 "(1006,'Euro Collection Six','欧洲原创','eu','欧洲原创','磁力链接','2025-02-01 06:00:00','2025-07-01 10:00:00',5,150,0,'userF',NULL)",
-            "INSERT INTO sht_magnets (tid, hash, name, size, first_seen, link) VALUES " +
-                "(1001,'hashs1a','coll part1.torrent','4.30 GiB','2025-06-01 12:05:00',NULL)," +
-                "(1001,'hashs1b','coll part2.torrent','1.00 GiB','2025-06-01 12:06:00','magnet:?xt=urn:btih:hashs1b&dn=x')," +
-                "(1002,'hashs2a','demo.torrent','0.50 GiB','2025-05-20 10:05:00',NULL)," +
-                "(1003,'hashs3a','guochan.torrent','2.00 GiB','2025-05-15 09:05:00',NULL)," +
-                "(1006,'hashs6a','euro.torrent','3.00 GiB','2025-02-01 06:05:00',NULL)",
+            // ★ R8: 无 name/size（新库列序 tid,hash,first_seen,link）
+            "INSERT INTO sht_magnets (tid, hash, first_seen, link) VALUES " +
+                "(1001,'hashs1a','2025-06-01 12:05:00',NULL)," +
+                "(1001,'hashs1b','2025-06-01 12:06:00','magnet:?xt=urn:btih:hashs1b&dn=x')," +
+                "(1002,'hashs2a','2025-05-20 10:05:00',NULL)," +
+                "(1003,'hashs3a','2025-05-15 09:05:00',NULL)," +
+                "(1006,'hashs6a','2025-02-01 06:05:00',NULL)",
             "INSERT INTO sht_thread_images VALUES " +
                 "(1001,'https://img/s1a.jpg'),(1001,'https://img/s1b.jpg')," +
                 "(1003,'https://img/s3a.jpg'),(1004,'https://img/s4a.jpg')",
@@ -426,6 +440,22 @@ final class QIntegrationTests: XCTestCase {
                 "(1001,'ed2k://|file|coll.mp4|1468006400|ABCD|','coll.mp4','1.40 GiB','2025-06-01 12:10:00')",
             "INSERT INTO sht_thread_videos VALUES (1001,'https://vid/v1.mp4')",
             "INSERT INTO sht_sem_meta VALUES (1,'minilm',384,'/models/minilm.onnx')",
+            // 榜单目录（R8：enabled=0 的 playback:all:weekly 应被 rankLists 排除）
+            "INSERT INTO ranking_lists (id, family, label, sort_order, enabled) VALUES " +
+                "('top250:all','top250','TOP250 綜合',1,1)," +
+                "('top250:video:0','top250','TOP250 有碼',2,1)," +
+                "('hot:0:daily','hot','熱榜 有碼 日榜',10,1)," +
+                "('actor:0:monthly','actor','演員月榜 有碼',20,1)," +
+                "('playback:all:weekly','playback','熱播 周榜',30,0)",
+            // 榜单当前条目（m99 为 LEFT JOIN 缺行兜底样本；actor 榜走 JOIN actors 分支）
+            "INSERT INTO ranking_current (list_id, `rank`, entity_kind, entity_id, number, title, " +
+                "snapshot_id, updated_at) VALUES " +
+                "('top250:all',1,'movie','m03','xyz-003','演示影片 Gamma',1,'2026-01-01 00:00:00')," +
+                "('top250:all',2,'movie','m01','abp-001','演示影片 Alpha',1,'2026-01-01 00:00:00')," +
+                "('top250:all',3,'movie','m99','xyz-999','幽灵影片缺行',1,'2026-01-01 00:00:00')," +
+                "('top250:video:0',1,'movie','m03','xyz-003','演示影片 Gamma',1,'2026-01-01 00:00:00')," +
+                "('actor:0:monthly',1,'actor','a1','n/a','女优甲',1,'2026-01-01 00:00:00')," +
+                "('actor:0:monthly',2,'actor','a3','n/a','女优丙',1,'2026-01-01 00:00:00')",
         ] + movieSeeds + tagSeeds + actorLinkSeeds
     }
 
@@ -558,7 +588,7 @@ final class QIntegrationTests: XCTestCase {
         try await boot()
         let res = try await Q.search(q: "demo", scope: "title", page: 1, per: 10)
         let items = rowsOf(res, "items")
-        // MATCH(m.title, m.number) AGAINST('+demo') → m02/m05/m06，release_date DESC
+        // MATCH(m.title, m.origin_title) AGAINST('+demo') → m02/m05/m06，release_date DESC
         XCTAssertEqual(items.map { $0.s("id") }, ["m05", "m06", "m02"])
     }
 
@@ -613,7 +643,7 @@ final class QIntegrationTests: XCTestCase {
         try await boot()
         let res = try await Q.search(q: "abp", scope: "all", page: 1, per: 10)
         let items = rowsOf(res, "items")
-        // 三路 UNION DISTINCT（number 6 ∪ fts 6 ∪ actor 0）→ release_date DESC, id DESC
+        // 三路 UNION DISTINCT（number 6 ∪ fts 0 ∪ actor 0 → fts 列已换 (title,origin_title)，番号不在其中）
         XCTAssertEqual(items.map { $0.s("id") }, ["m05", "m08", "m07", "m10", "m02", "m01"])
     }
 
@@ -1476,6 +1506,56 @@ final class QIntegrationTests: XCTestCase {
         // 无 assets 标签数据源 → 分类/拍平标签均空
         XCTAssertEqual((res["categories"] as? [[String: Any]])?.count, 0)
         XCTAssertEqual((res["tags"] as? [[String: Any]])?.count, 0)
+    }
+
+    // MARK: - B.37 榜单族（★ R8: ranking_lists / ranking_current）
+
+    func test_Q_rankLists_enabledWithCounts() async throws {
+        try await boot()
+        let lists = await Q.rankLists()
+        // enabled=0 的 playback:all:weekly 被排除 → 4 个目录，按 sort_order
+        XCTAssertEqual(lists.map { $0.s("id") },
+                       ["top250:all", "top250:video:0", "hot:0:daily", "actor:0:monthly"])
+        XCTAssertEqual(lists.first?.s("family"), "top250")
+        XCTAssertEqual(lists.first?.i("items"), 3)
+        XCTAssertEqual(lists.first?.i("sort_order"), 1)
+        let hot = lists.first { $0.s("id") == "hot:0:daily" }
+        XCTAssertEqual(hot?.i("items"), 0, "无条目榜单 items=0（UI 空态）")
+    }
+
+    func test_Q_rankItems_movieBranchWithLeftJoinFallback() async throws {
+        try await boot()
+        let res = try await Q.rankItems(listId: "top250:all", page: 1, per: 10)
+        let items = rowsOf(res, "items")
+        XCTAssertEqual(items.count, 3)
+        XCTAssertEqual(items.first?.i("rank"), 1)
+        XCTAssertEqual(items.first?.s("id"), "m03")
+        XCTAssertEqual(items.first?.s("cover_url"), "https://img/c3.jpg")
+        // 缺行影片：LEFT JOIN 兜底 —— id 空、r_number/r_title 有值
+        let ghost = items.first { $0.i("rank") == 3 }
+        XCTAssertEqual(ghost?.s("id"), "")
+        XCTAssertEqual(ghost?.s("r_number"), "xyz-999")
+        XCTAssertEqual(ghost?.s("r_title"), "幽灵影片缺行")
+        XCTAssertEqual(res["actor"] as? Bool, false)
+    }
+
+    func test_Q_rankItems_actorBranch() async throws {
+        try await boot()
+        let res = try await Q.rankItems(listId: "actor:0:monthly", page: 1, per: 10)
+        let items = rowsOf(res, "items")
+        XCTAssertEqual(items.map { $0.s("id") }, ["a1", "a3"])
+        XCTAssertEqual(items.first?.s("name"), "女优甲")
+        XCTAssertEqual(res["actor"] as? Bool, true)
+    }
+
+    func test_Q_rankItems_emptyListAndCount() async throws {
+        try await boot()
+        let res = try await Q.rankItems(listId: "hot:0:daily")
+        XCTAssertTrue(rowsOf(res, "items").isEmpty, "无条目榜单 → 空页")
+        let cnt = await Q.rankCount(listId: "top250:all")
+        XCTAssertEqual(cnt, 3)
+        let cnt0 = await Q.rankCount(listId: "hot:0:daily")
+        XCTAssertEqual(cnt0, 0)
     }
 
     // MARK: - 稀疏库：taxonomy 回退 + articles 缺表（B.3 已知问题逐字复刻）
