@@ -315,8 +315,10 @@ public enum ShtSearch {
                     params.append(.string("%\(ws[0])%"))
                     params.append(.string("%\(ws[0])%"))
                 } else {
+                    // ★ R8: 与 list() 同口径换复合 FTS 列（count 的 WHERE 无 t. 前缀风格，
+                    //   独立构造 —— R8 CI 实证此处漏改会让计数 catch 兜 -1）
                     for w in ws {
-                        whereClause.append("MATCH(title) AGAINST (? IN NATURAL LANGUAGE MODE)")
+                        whereClause.append("MATCH(title, `type`, board_name) AGAINST (? IN NATURAL LANGUAGE MODE)")
                         params.append(.string(w))
                     }
                 }

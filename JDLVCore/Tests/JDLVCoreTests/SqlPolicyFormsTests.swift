@@ -83,6 +83,9 @@ final class SqlPolicyFormsTests: XCTestCase {
             "ORDER BY t.post_date DESC, t.tid DESC LIMIT ? OFFSET ?", which: "sht")
         assertOk("SELECT COUNT(*) FROM sht_threads t WHERE MATCH(t.title, t.`type`, t.board_name) " +
             "AGAINST (? IN NATURAL LANGUAGE MODE)", which: "sht")
+        // ShtSearch.count() 独立 WHERE（无 t. 前缀风格，CI 实证过的漏改点）
+        assertOk("SELECT COUNT(*) FROM sht_threads t WHERE (title LIKE ? OR `type` LIKE ?) " +
+            "AND MATCH(title, `type`, board_name) AGAINST (? IN NATURAL LANGUAGE MODE)", which: "sht")
     }
 
     // MARK: - R8 新增榜单模板
