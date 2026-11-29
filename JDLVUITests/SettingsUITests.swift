@@ -90,6 +90,13 @@ final class SettingsUITests: XCTestCase {
     /// 1) waitForExistence(5)；2) 有限次 swipeUp（默认 ≤12，每次 0.2s），每步只查
     ///    exists + frame∩window（帧数据，不做 hittable 快照）；3) 找不到 → XCTFail+dump。
     @discardableResult
+    /// 页面留白边缘拖拽（x=0.06 走卡片外边距；展开卡内层滚动区不吃该手势）
+    private func edgeDrag(_ app: XCUIApplication, dyFrom: CGFloat, dyTo: CGFloat) {
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: dyFrom))
+        let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: dyTo))
+        from.press(forDuration: 0.05, thenDragTo: to)
+    }
+
     private func scrollToElement(_ app: XCUIApplication, _ el: XCUIElement,
                                  maxSwipes: Int = 12,
                                  file: StaticString = #filePath, line: UInt = #line) -> Bool {
@@ -103,26 +110,28 @@ final class SettingsUITests: XCTestCase {
             // R6 PHASE4：设置卡由异步状态渲染（demo DB 探活未落定时整页无卡）——
             // 滑完仍未命中再给 4s 落定 + 二次短扫，run 43928658617
             // 「settings_group_db 12 swipes not found」实证（99s 快速失败）。
+            // ★ R9：短扫升级为页面留白边缘拖拽（x=0.06 走卡片外边距）—— 走查中
+            //   某组收起 tap 失手卡在展开态时，居中 swipe 会被展开卡内层滚动区吃掉，
+            //   外层页面纹丝不动（run 46306616341/46316660980 双向扫均不中的实证）。
             if !el.waitForExistence(timeout: 4) {
-                for _ in 0..<4 {
-                    app.swipeUp()
+                for _ in 0..<5 {
+                    edgeDrag(app, dyFrom: 0.75, dyTo: 0.25)
                     usleep(400_000)
                     if el.exists { break }
                 }
             }
-            // ★ R9（2026-11-29 run 46306616341 双败 + r8-control 对照同败实证）：
-            //   走查中某组收起 tap 失手时内容把目标顶出单向扫描范围 → 末段兜底改为
-            //   双向回扫（先上后下各半），覆盖「已滑过头」形态；对照实验证明与
-            //   应用代码无关（R8 同代码同 runner 镜像同晚同败 + 另一用例新失败）。
+            // ★ R9 末段双向回扫（先下滚后上滚，同走边缘）—— 覆盖「已滑过头」形态；
+            //   对照实验（r8-control 46314422193，R8 同代码同镜像同晚同败 + 另一用例
+            //   新失败）证明与 R9 应用代码无关，属负载相关用例脆弱性延续。
             if !el.waitForExistence(timeout: 4) {
                 for _ in 0..<3 {
-                    app.swipeUp()
+                    edgeDrag(app, dyFrom: 0.75, dyTo: 0.25)
                     usleep(400_000)
                     if el.exists { break }
                 }
                 if !el.exists {
                     for _ in 0..<5 {
-                        app.swipeDown()
+                        edgeDrag(app, dyFrom: 0.25, dyTo: 0.75)
                         usleep(400_000)
                         if el.exists { break }
                     }
@@ -252,7 +261,24 @@ final class SettingsUITests: XCTestCase {
         // 中四轮 "main thread busy 30s"）；单组展开校验语义不变（crash 断言逐组保留）。
         for k in keys {
             let card = group(app, k)
-            guard scrollToElement(app, card) else { continue }   // 失败已附 dump
+            var ok = scrollToElement(app, card)
+            if !ok {
+                // ★ R9（run 46316660980 实证）：收起 tap 在 AX 重建窗口竞态下可能误触
+                //   可导航行把页面推入子页 —— cache 组自 AX 树整体缺席，双向回扫也找不到。
+                //   恢复判定：其他设置组也全部缺席 = 确实不在设置页 → 回退 ≤2 层重试一次；
+                //   其他组仍健在则尊重原判（该组真缺，继续下一组），不误触返回键。
+                let anyGroup = keys.contains { group(app, $0).exists }
+                if !anyGroup {
+                    for _ in 0..<2 {
+                        let back = app.navigationBars.buttons.firstMatch
+                        guard back.exists && back.isHittable else { break }
+                        back.tap()
+                        usleep(800_000)
+                    }
+                    ok = scrollToElement(app, card)
+                }
+            }
+            guard ok else { continue }   // 失败已附 dump
             card.tap()
             // R5 P3：展开内容构建落定（密集 tap+查询在负载 runner 上触发 AX 快照超时）
             usleep(1_200_000)
