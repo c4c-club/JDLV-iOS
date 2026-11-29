@@ -110,6 +110,24 @@ final class SettingsUITests: XCTestCase {
                     if el.exists { break }
                 }
             }
+            // ★ R9（2026-11-29 run 46306616341 双败 + r8-control 对照同败实证）：
+            //   走查中某组收起 tap 失手时内容把目标顶出单向扫描范围 → 末段兜底改为
+            //   双向回扫（先上后下各半），覆盖「已滑过头」形态；对照实验证明与
+            //   应用代码无关（R8 同代码同 runner 镜像同晚同败 + 另一用例新失败）。
+            if !el.waitForExistence(timeout: 4) {
+                for _ in 0..<3 {
+                    app.swipeUp()
+                    usleep(400_000)
+                    if el.exists { break }
+                }
+                if !el.exists {
+                    for _ in 0..<5 {
+                        app.swipeDown()
+                        usleep(400_000)
+                        if el.exists { break }
+                    }
+                }
+            }
         }
         guard el.exists else {
             failWithDump(app, "\(el) not found after \(maxSwipes) swipes", file: file, line: line)
