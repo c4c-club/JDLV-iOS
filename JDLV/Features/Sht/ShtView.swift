@@ -251,7 +251,7 @@ private struct ShtContent: View {
                 viewMode: vm.viewMode,
                 read: vm.readIds.contains(t.s("tid")),
                 fav: vm.favIds.contains(t.s("tid")),
-                imgCtx: ShtImgCtx.rowCtx(t),
+                imgCtx: ImgThreadCtx.rowCtx(t),
                 onClick: { router.push(.shtThread(t.s("tid"))) }   // nav("sht/{tid}")
             )
             // Button 级 id（article_card 同款模式——XCUI 可靠查询）
