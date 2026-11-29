@@ -156,7 +156,7 @@ public struct ShtImgRecipe: Equatable {
             .replacingOccurrences(of: "{thread_url}", with: threadUrl)
             .replacingOccurrences(of: "{tid}", with: String(tid))
             .replacingOccurrences(of: "{image_url}", with: imageUrl ?? "")
-        return isValidHttpUrl(rendered) ? rendered : nil
+        return Self.isValidHttpUrl(rendered) ? rendered : nil
     }
 
     // MARK: URL 改写（rewrite_url 逐字：host 全字或子域命中 → 换 host，路径原样）
