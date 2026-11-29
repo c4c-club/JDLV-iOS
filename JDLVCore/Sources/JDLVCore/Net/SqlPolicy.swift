@@ -124,16 +124,17 @@ public enum SqlPolicy {
             reg("jdb.top250.years", #"select m\.year, count\(\*\) c from rankings_top250 r join movies m on m\.id = r\.movie_id group by m\.year order by m\.year desc"#, "small", "TOP250 年份分布"),
             // jdb 搜索
             reg("jdb.search.number", #"select .* from movies m where m\.number like \? order by m\.number(, m\.id)?( asc)?( desc)? limit \? offset \?"#, "idx", "idx_movies_number 前缀"),
-            reg("jdb.search.fts", #"select .* from movies m where match\(m\.title, m\.number\) against \(.* order by .* limit \? offset \?"#, "fts", "ftx_movies BOOLEAN"),
+            // ★ R8: 新库 FTS 索引 ft_movies_title = (title, origin_title)；旧 (title, number) 已不存在 (1191)
+            reg("jdb.search.fts", #"select .* from movies m where match\(m\.title, m\.origin_title\) against \(.* order by .* limit \? offset \?"#, "fts", "ft_movies_title BOOLEAN (R8 新库)"),
             reg("jdb.search.derived", #"select .* from \(select id from movies order by release_date desc limit \d+\) k join movies m on m\.id = k\.id( where .*)? order by .* limit \? offset \?"#, "derived", "最近 N 部派生表内二次运算"),
             reg("jdb.search.actor.ids", #"select id from actors where name like \? or aliases like \? or other_name like \? limit \d+"#, "prefix", "女优名前缀 (≤50 人)"),
             reg("jdb.search.actor.movies", #"select .* from movies m where m\.id in \(select movie_id from movie_actors where actor_id in \(.+\)\) order by .* limit \? offset \?"#, "idx", "idx_actor IN + PK 回表"),
             reg("jdb.search.tag.movies", #"select .* from movies m where m\.id in \(select movie_id from movie_tags where tag_id = \?\) order by .* limit \? offset \?"#, "idx", "idx_tag IN + PK 回表"),
-            reg("jdb.search.all.union", #"select id from \(\(select m\.id from movies m where m\.number like \? order by m\.number limit \d+\) union distinct \(select m\.id from movies m where match\(m\.title, m\.number\) against \(.* union distinct \(select m\.id from movies m join movie_actors ma on ma\.movie_id = m\.id join actors a on a\.id = ma\.actor_id where a\.name like \? limit \d+\)\) u( order by id)?( limit \d+)?"#, "derived", "三路 UNION 归并 (每路 ≤400)"),
+            reg("jdb.search.all.union", #"select id from \(\(select m\.id from movies m where m\.number like \? order by m\.number limit \d+\) union distinct \(select m\.id from movies m where match\(m\.title, m\.origin_title\) against \(.* union distinct \(select m\.id from movies m join movie_actors ma on ma\.movie_id = m\.id join actors a on a\.id = ma\.actor_id where a\.name like \? limit \d+\)\) u( order by id)?( limit \d+)?"#, "derived", "三路 UNION 归并 (每路 ≤400; R8 新 FTS 列)"),
             reg("jdb.search.byids", #"select .* from movies m where m\.id in \(.+\) order by .* limit \? offset \?"#, "pk", "PK IN (≤1600) + 小集合排序"),
             // jdb 搜索/浏览 异步计数
             reg("jdb.count.number", #"select count\(\*\) from movies m where m\.number like \?"#, "count", "idx_movies_number 范围计数"),
-            reg("jdb.count.fts", #"select count\(\*\) from movies m where match\(m\.title, m\.number\) against \(.*"#, "count", "FTS 计数"),
+            reg("jdb.count.fts", #"select count\(\*\) from movies m where match\(m\.title, m\.origin_title\) against \(.*"#, "count", "FTS 计数 (R8 新 FTS 列)"),
             reg("jdb.count.actor", #"select count\(\*\) from movies m where m\.id in \(select movie_id from movie_actors where actor_id in \(.+\)\)"#, "count", "idx_actor 计数"),
             reg("jdb.count.tag", #"select count\(\*\) from movies m where m\.id in \(select movie_id from movie_tags where tag_id = \?\)"#, "count", "idx_tag 计数"),
             reg("jdb.count.union", #"select count\(\*\) from \(.*union distinct.*\) u"#, "count", "UNION 归并计数"),
@@ -181,6 +182,11 @@ public enum SqlPolicy {
             reg("jdb.actor.count", #"select count\(\*\) from movie_actors where actor_id = \?"#, "idx", "idx_actor"),
             reg("jdb.actor.count.tagged", #"select count\(\*\) from movie_actors ma join movies m on m\.id = ma\.movie_id where ma\.actor_id = \? and m\.id in \(select movie_id from movie_tags where tag_id = \?\)"#, "idx", "女优影片计数 (含标签子查询)"),
             reg("jdb.actor.movies", #"select .* from movies m join movie_actors ma on ma\.movie_id = m\.id where ma\.actor_id = \? order by m\.release_date desc limit \? offset \?"#, "idx", "idx_actor + PK 回表"),
+            // jdb 榜单（★ R8: 新库 ranking_lists / ranking_current 榜单族）
+            reg("jdb.rank.lists", #"select l\.id, l\.family, l\.label, l\.sort_order, count\(r\.entity_id\) items from ranking_lists l left join ranking_current r on r\.list_id = l\.id where l\.enabled = 1 group by l\.id(, l\.family, l\.sort_order(, l\.label)?)? order by l\.sort_order"#, "small", "榜单目录 (46 行小表 + items 计数)"),
+            reg("jdb.rank.items.movies", #"select r\.`rank`, .+ from ranking_current r (left join|join) movies m on m\.id = r\.entity_id where r\.list_id = \? order by r\.`rank` limit \? offset \?"#, "small", "榜单影片条目 (denormalized number/title 兜底)"),
+            reg("jdb.rank.items.actors", #"select r\.`rank`, .+ from ranking_current r join actors a on a\.id = r\.entity_id where r\.list_id = \? order by r\.`rank` limit \? offset \?"#, "small", "榜单女优条目"),
+            reg("jdb.rank.count", #"select count\(\*\) c from ranking_current where list_id = \?"#, "count", "榜单条目计数"),
             // sht 分类聚合
             reg("sht.cat.subs", #"select coalesce\(nullif\(trim\(board\), ''\), cat_name\) main, board_name name, count\(\*\) c from \(select board, board_name, cat_name from (sht_)?threads order by tid desc limit \d+\) k where .* group by main, board_name"#, "derived", "最近 2 万帖聚合 (~200ms; main=COALESCE(board,cat_name))"),
             reg("sht.cat.cats", #"select cat_name name, count\(\*\) c from \(select cat_name from (sht_)?threads order by tid desc limit \d+\) k where .* group by cat_name( order by c desc)?"#, "derived", "派生表聚合"),
@@ -191,7 +197,8 @@ public enum SqlPolicy {
             reg("sht.count.page", #"select count\(\*\) from (sht_)?threads t( where .*)?"#, "count", "异步计数"),
             reg("sht.count.derived", #"select count\(\*\) from \(select tid from (sht_)?threads order by tid desc limit \d+\) k join (sht_)?threads t on t\.tid = k\.tid( where .*)?"#, "count", "派生表内计数"),
             reg("sht.detail.main", #"select \* from (sht_)?threads where tid = \?"#, "pk", "threads PK"),
-            reg("sht.detail.magnets", #"select hash, name, size, first_seen, link from (sht_)?magnets where tid = \?"#, "idx", "magnets PK(tid)"),
+            // ★ R8: 新库 sht magnets 无 name/size 列 (hash,tid,first_seen,link)
+            reg("sht.detail.magnets", #"select hash, first_seen, link from (sht_)?magnets where tid = \?"#, "idx", "magnets PK(tid) (R8 无 name/size)"),
             reg("sht.detail.ed2k", #"select url, name, size, first_seen from (sht_)?thread_ed2k where tid = \?"#, "idx", "ed2k PK(tid,url) 前缀"),
             reg("sht.detail.images", #"select url from (sht_)?thread_images where tid = \?"#, "idx", "PK(tid,url) 前缀"),
             reg("sht.detail.videos", #"select url from (sht_)?thread_videos where tid = \?"#, "idx", "videos PK(tid,url) 前缀"),
@@ -202,7 +209,7 @@ public enum SqlPolicy {
             reg("sht.sem.fp", #"select .* from (sht_)?sem_meta limit 1"#, "probe", "模型指纹探测"),
             // sht 导出
             reg("sht.export.page", #"select t\.tid, t\.title, t\.post_date, t\.board_name from (sht_)?threads t( where .*)? order by t\.post_date desc limit \? offset \?"#, "idx", "MATCH/索引筛选 + LIMIT 分批"),
-            reg("sht.export.magnets", #"select tid, hash, size from (sht_)?magnets where tid in \(.+\)"#, "idx", "PK(tid) IN"),
+            reg("sht.export.magnets", #"select tid, hash from (sht_)?magnets where tid in \(.+\)"#, "idx", "PK(tid) IN (R8 无 size)"),
             reg("sht.export.ed2k", #"select tid, url, size from (sht_)?thread_ed2k where tid in \(.+\)"#, "idx", "PK 前缀 IN"),
             reg("sht.export.videos", #"select tid, url from (sht_)?thread_videos where tid in \(.+\)"#, "idx", "PK 前缀 IN"),
             // jdb 资讯/热评（小表）

@@ -288,7 +288,7 @@ final class SettingsUITests: XCTestCase {
 
         // 提示表 5 条逐字
         XCTAssertEqual(SettingsDiagnostics.hintFor("...Access denied..."), "用户名或密码错误")
-        XCTAssertEqual(SettingsDiagnostics.hintFor("Unknown database 'x'"), "库名不存在 (检查 javdb / sehuatang 库名)")
+        XCTAssertEqual(SettingsDiagnostics.hintFor("Unknown database 'x'"), "库名不存在 (检查库名；当前服务器测试库为 javdb_test / sehuatang_test)")
         XCTAssertEqual(SettingsDiagnostics.hintFor("caching_sha2_password"), "账号认证插件不兼容, 在服务器上为账号改用 mysql_native_password")
         XCTAssertEqual(SettingsDiagnostics.hintFor("Unable to resolve host \"h\""), "主机名无法解析 (检查 IP/端口)")
         XCTAssertNil(SettingsDiagnostics.hintFor("其它错误"))

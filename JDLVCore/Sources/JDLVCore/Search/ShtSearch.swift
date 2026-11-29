@@ -7,7 +7,8 @@ import Foundation
 //           docs/_extract/02_q_db.md §0（JRow 助手语义）、§B.24/B.26（tt/cols 由 Q 传入）。SQL / 文案 / 常量逐字。
 //
 //  - 纯数字 3~12 位 = tid 直达 (PK) —— 保留
-//  - 关键词 ≥2 字 → MATCH(title) AGAINST (ftx_sht_threads ngram, 105ms); 空格 = AND
+//  - 关键词 ≥2 字 → MATCH(title, `type`, board_name) AGAINST
+//    (★ R8 新库 ft_threads_search, 旧单列 MATCH 已 1191); 空格 = AND
 //  - 单字 → "最近 5000 帖派生表内 LIKE" (UI 标注范围)
 //  - 列表骨架: 无索引列筛选 (board_name/type/cat_name) 时, 先用派生表
 //    (tid DESC LIMIT 20000, 走 PK) 截断, 再在小集合上过滤 —— 分类浏览从全表扫
@@ -163,8 +164,10 @@ public enum ShtSearch {
                 params.append(.string("%\(ws[0])%"))
                 params.append(.string("%\(ws[0])%"))
             } else {
+                // ★ R8: 新库 FTS 索引 ft_threads_search = (title, `type`, board_name)；
+                //   单列 MATCH(t.title) 报 1191，必须整列清单匹配
                 for w in ws {
-                    whereClause.append("MATCH(t.title) AGAINST (? IN NATURAL LANGUAGE MODE)")
+                    whereClause.append("MATCH(t.title, t.`type`, t.board_name) AGAINST (? IN NATURAL LANGUAGE MODE)")
                     params.append(.string(w))
                 }
             }

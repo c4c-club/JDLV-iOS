@@ -1184,7 +1184,8 @@ public enum Q {
         let ti = await Db.tableOf("sht", "thread_images")
         let tv = await Db.tableOf("sht", "thread_videos")
         let mags = try await Db.query(
-            "sht", "SELECT hash, name, size, first_seen, link FROM \(tm) WHERE tid = ?",
+            // ★ R8: 新库 sht magnets 无 name/size 列 (hash,tid,first_seen,link)；UI 对空值自动隐藏
+            "sht", "SELECT hash, first_seen, link FROM \(tm) WHERE tid = ?",
             strs([tid])).map { r -> [String: Any] in
                 var m = jrow(r)
                 if js(m, "link").isEmpty {
@@ -1265,8 +1266,9 @@ public enum Q {
             params.append(.string(type))
         }
         // ★ S2: 标题词走 MATCH (≥2 字); 单字无法 FTS, 忽略 (不做 10s 级全表 LIKE)
+        // ★ R8: 新库 FTS 索引 ft_threads_search = (title, `type`, board_name)；单列 MATCH 报 1191
         for w in ShtSearch.words(q: q) where w.count >= 2 {
-            ws.append("MATCH(t.title) AGAINST (? IN NATURAL LANGUAGE MODE)")
+            ws.append("MATCH(t.title, t.`type`, t.board_name) AGAINST (? IN NATURAL LANGUAGE MODE)")
             params.append(.string(w))
         }
         if !dFrom.isEmpty {
@@ -1299,7 +1301,8 @@ public enum Q {
                 let chunk = Array(tids[i..<min(i + 500, tids.count)])
                 let ph = chunk.map { _ in "?" }.joined(separator: ",")
                 let magRows = try await Db.query(
-                    "sht", "SELECT tid, hash, size FROM \(tm) WHERE tid IN (\(ph))", strs(chunk))
+                    // ★ R8: 新库 sht magnets 无 size 列 → 导出行 size 兜空
+                    "sht", "SELECT tid, hash FROM \(tm) WHERE tid IN (\(ph))", strs(chunk))
                 let ed2kRows = try await Db.query(
                     "sht", "SELECT tid, url, size FROM \(te) WHERE tid IN (\(ph))", strs(chunk))
                 let vidRows = try await Db.query(
@@ -1494,6 +1497,64 @@ public enum Q {
             "items": items, "total": total, "page": page, "per": per,
             "keys": keys, "key": key, "period": period, "hasData": true,
         ]
+    }
+
+    // MARK: - B.37 榜单族〔公开〕（jdb）—— ★ R8 新库 ranking_lists / ranking_current
+    // 抓取端产出 46 个榜单目录（family: top250/hot/playback/actor）+ 当前榜单条目
+    // ranking_current（denormalized number/title 兜底缺行影片）。测试库实际仅 top250 系
+    // 8 榜有数据（每榜 250 行、entity_kind='movie'），hot/playback/actor 为空 → UI 空态。
+    // rank 是 MySQL 8 保留字，一律反引号。
+
+    /// 榜单目录（含每榜条目数，46 行小表一次取回）。失败 → []（UI 显示"榜单不可用"）。
+    /// 模板 id：jdb.rank.lists(small)。
+    public static func rankLists() async -> [Row] {
+        do {
+            return try await Db.query(
+                "jdb",
+                "SELECT l.id, l.family, l.label, l.sort_order, COUNT(r.entity_id) items " +
+                    "FROM ranking_lists l LEFT JOIN ranking_current r ON r.list_id = l.id " +
+                    "WHERE l.enabled = 1 " +
+                    "GROUP BY l.id, l.family, l.sort_order, l.label ORDER BY l.sort_order",
+                lane: .background)
+        } catch { return [] }
+    }
+
+    /// 榜单条目（按 rank 升序一页）。listId 以 "actor:" 开头走女优分支 JOIN actors，
+    /// 其余走影片分支 LEFT JOIN movies（缺行影片用 r_number/r_title 兜底，id 为空）。
+    /// 模板 id：jdb.rank.items.actors / jdb.rank.items.movies(small)。
+    public static func rankItems(
+        listId: String, page: Int = 1, per: Int = 40
+    ) async throws -> [String: Any] {
+        let off = (max(1, page) - 1) * per
+        let isActor = listId.hasPrefix("actor:")
+        let items: [Row]
+        if isActor {
+            items = try await Db.query(
+                "jdb",
+                "SELECT r.`rank`, a.id, a.name, a.avatar_url, a.videos_count, a.name_zht, a.gender " +
+                    "FROM ranking_current r JOIN actors a ON a.id = r.entity_id " +
+                    "WHERE r.list_id = ? ORDER BY r.`rank` LIMIT ? OFFSET ?",
+                [.string(listId), .int(Int64(per)), .int(Int64(off))])
+        } else {
+            let cols = await movieCols(prefix: "m")
+            items = try await Db.query(
+                "jdb",
+                "SELECT r.`rank`, r.number AS r_number, r.title AS r_title, \(cols) " +
+                    "FROM ranking_current r LEFT JOIN movies m ON m.id = r.entity_id " +
+                    "WHERE r.list_id = ? ORDER BY r.`rank` LIMIT ? OFFSET ?",
+                [.string(listId), .int(Int64(per)), .int(Int64(off))])
+        }
+        return ["items": items, "page": page, "per": per, "actor": isActor]
+    }
+
+    /// 榜单条目计数（异步口径；失败 -1）。模板 id：jdb.rank.count(count)。
+    public static func rankCount(listId: String) async -> Int64 {
+        do {
+            return try await Db.scalar(
+                "jdb",
+                "SELECT COUNT(*) c FROM ranking_current WHERE list_id = ?",
+                strs([listId]), lane: .background)
+        } catch { return -1 }
     }
 }
 

@@ -140,20 +140,29 @@ public final class SemanticEngine {
         let missing = tids.filter { blobById[$0] == nil }
         var fetched = 0
         var i = 0
+        var fetchErr: String?
         while i < missing.count {
             let end = min(i + Self.FETCH_BLOCK, missing.count)
             let chunk = Array(missing[i..<end])
             await onProgress?(SemProgress("拉取向量 \(fetched + chunk.count)/\(missing.count)"))
-            let got = try await dataSource.embs(tids: chunk)
-            for tid in chunk {
-                if let blob = got[tid] {
-                    blobById[tid] = blob
-                    ordered.append((tid, blob))
+            do {
+                let got = try await dataSource.embs(tids: chunk)
+                for tid in chunk {
+                    if let blob = got[tid] {
+                        blobById[tid] = blob
+                        ordered.append((tid, blob))
+                    }
                 }
-            }
-            fetched += got.count
-            if !got.isEmpty, let store = store {
-                try store.putAll(got, dim: Int32(dim), fp: fp.isEmpty ? "unknown" : fp)
+                fetched += got.count
+                if !got.isEmpty, let store = store {
+                    try store.putAll(got, dim: Int32(dim), fp: fp.isEmpty ? "unknown" : fp)
+                }
+            } catch {
+                // ★ R8: 新库已删 sht_thread_embs —— 远程向量拉取失败（表不存在/策略拦截）
+                //   不再裸抛整体失败：记因并停止后续块，仅用本地向量打分（ hits=0 → 空结果）。
+                fetchErr = String(ErrText.of(error).prefix(60))
+                Perf.mark("semantic.emb.fetch.err", fetchErr ?? "")
+                break
             }
             i += Self.FETCH_BLOCK
         }
@@ -230,6 +239,9 @@ public final class SemanticEngine {
             + "命中 \(hits) / 候选 \(tids.count) · 阈值 \(threshold) · 本地向量 \(localPct)%"
         if fetched > 0 {
             note += " · 新拉 \(fetched)"
+        }
+        if let fetchErr {
+            note += " · 远程向量不可用(\(fetchErr))"   // ★ R8: 明示降级原因，不静默
         }
         Perf.end("semantic.search", t0,
                  "cand=\(tids.count) hits=\(hits) local=\(localPct)% fetched=\(fetched) dim=\(dim)")

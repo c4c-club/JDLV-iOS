@@ -187,7 +187,8 @@ enum SettingsDiagnostics {
             return "用户名或密码错误"
         }
         if message.contains("Unknown database") {
-            return "库名不存在 (检查 javdb / sehuatang 库名)"
+            // ★ R8: 服务器现仅 *_test 库（javdb_test / sehuatang_test），旧库已删
+            return "库名不存在 (检查库名；当前服务器测试库为 javdb_test / sehuatang_test)"
         }
         if message.contains("caching_sha2") {
             return "账号认证插件不兼容, 在服务器上为账号改用 mysql_native_password"

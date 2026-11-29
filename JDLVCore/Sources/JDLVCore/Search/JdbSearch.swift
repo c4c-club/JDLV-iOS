@@ -9,8 +9,9 @@ import Foundation
 // 形态全部走已有索引, 禁止前导通配直发远程:
 //  - number / letter → `number LIKE 'abp%'` 前缀 (idx_movies_number), 按 number 序
 //    (字头筛选与番号搜索统一到这一条路; letter 不再触碰无索引的 number_letter 列)
-//  - title / all ≥2 字词 → MATCH(m.title, m.number) AGAINST(BOOLEAN) (ftx_movies, 237ms);
-//    结果为空时兜底"最近 5000 部派生表内 LIKE"(覆盖 ftx 无 ngram 分词时中文 0 命中的情况)
+//  - title / all ≥2 字词 → MATCH(m.title, m.origin_title) AGAINST(BOOLEAN)
+//    (★ R8 新库 ft_movies_title；旧 (title, number) 索引已删);
+//    结果为空时兜底"最近 5000 部派生表内 LIKE"(覆盖中文 0 命中的情况)
 //  - actor → 先 actors 三列 LIKE 'x%' 前缀 (≤50 人), 再 idx_actor IN 取影片
 //  - tag → 仅 tag_id 数字 (idx_tag); 文本 tag 先反查 id, 反查不到返回空
 //    (绝不放任 tag_name = ? 全表扫 movie_tags 464 万行)
@@ -473,7 +474,8 @@ public enum JdbSearch {
         if !ws.isEmpty {
             let b = booleanQuery(ws)
             let rows = try await ftsQueryOrNull(
-                "SELECT \(cols) FROM movies m WHERE MATCH(m.title, m.number) " +
+                // ★ R8: 新库 FTS 索引 ft_movies_title = (title, origin_title)；旧 (title, number) 已删
+                "SELECT \(cols) FROM movies m WHERE MATCH(m.title, m.origin_title) " +
                     "AGAINST (? IN BOOLEAN MODE) " +
                     "ORDER BY m.release_date DESC, m.id DESC LIMIT ? OFFSET ?",
                 [.string(b), .int(Int64(per)), .int(Int64(offset))])
@@ -548,10 +550,11 @@ public enum JdbSearch {
     // MARK: - 综合（§1.14 三路 UNION 逐字）
 
     /// 三路 UNION 文本（search.allSearch 与 count 的 else 分支共用同一构造, 避免漂移）
+    /// ★ R8: FTS 路 MATCH 列换新索引 ft_movies_title = (title, origin_title)
     private static func unionAll() -> String {
         "(SELECT m.id FROM movies m WHERE m.number LIKE ? ORDER BY m.number LIMIT 400) " +
             "UNION DISTINCT " +
-            "(SELECT m.id FROM movies m WHERE MATCH(m.title, m.number) AGAINST (? IN BOOLEAN MODE) " +
+            "(SELECT m.id FROM movies m WHERE MATCH(m.title, m.origin_title) AGAINST (? IN BOOLEAN MODE) " +
             "ORDER BY m.release_date DESC LIMIT 400) " +
             "UNION DISTINCT " +
             "(SELECT m.id FROM movies m JOIN movie_actors ma ON ma.movie_id = m.id " +
@@ -621,8 +624,9 @@ public enum JdbSearch {
                 if !ws.isEmpty {
                     let n = try await Db.scalar(
                         "jdb",
+                        // ★ R8: 新 FTS 列 (title, origin_title)
                         "SELECT COUNT(*) FROM movies m WHERE " +
-                            "MATCH(m.title, m.number) AGAINST (? IN BOOLEAN MODE)",
+                            "MATCH(m.title, m.origin_title) AGAINST (? IN BOOLEAN MODE)",
                         [.string(booleanQuery(ws))])
                     if n > 0 { return n }
                 }
