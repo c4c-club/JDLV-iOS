@@ -46,6 +46,8 @@ struct ShtThreadData: Equatable {
     let postDate: String
     let catName: String
     let words: Int64
+    /// ★ R9: 帖子页 URL（threads.url；配方 Referer 模板渲染用）
+    var threadUrl: String = ""
     var magnets: [ShtMagnet] = []
     var ed2k: [ShtEd2k] = []
     var images: [String] = []
@@ -83,6 +85,7 @@ struct ShtThreadData: Equatable {
             postDate: str(d, "post_date"),
             catName: str(d, "cat_name"),
             words: int64(d, "words") ?? int64(d, "article_words") ?? 0)
+        out.threadUrl = str(d, "url")
         for m in parseMagnets(d["magnets"]) {
             out.magnets.append(m)
         }

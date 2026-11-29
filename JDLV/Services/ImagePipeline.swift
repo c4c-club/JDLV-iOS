@@ -148,11 +148,17 @@ final class ImagePipeline: ImageLoading {
     /// 身份票（同 URL 多视图各持一票，onDisappear 撤销自己的票，绝不波及他视图）。
     /// 协议 witness（4 参）：Swift 协议符合不允许默认参数参位 —— ticket 版另载。
     func image(url: String, kind: CdnKind, half: Int, maxPixel: Int) async -> UIImage? {
-        await image(url: url, kind: kind, half: half, maxPixel: maxPixel, ticket: nil)
+        await image(url: url, kind: kind, half: half, maxPixel: maxPixel, ticket: nil, ctx: nil)
     }
 
     func image(url: String, kind: CdnKind, half: Int, maxPixel: Int,
                ticket: UUID?) async -> UIImage? {
+        await image(url: url, kind: kind, half: half, maxPixel: maxPixel, ticket: ticket, ctx: nil)
+    }
+
+    /// ★ R9: ctx = 98t 图片线程上下文（Referer 模板渲染用；jdb 图片位恒 nil）
+    func image(url: String, kind: CdnKind, half: Int, maxPixel: Int,
+               ticket: UUID?, ctx: ImgThreadCtx?) async -> UIImage? {
         #if DEBUG
         if TestImages.enabled() { return TestImages.testImage(for: url) }
         #endif
@@ -180,7 +186,7 @@ final class ImagePipeline: ImageLoading {
             await Self.fetchGate.acquire()
             defer { Self.fetchGate.release() }
             if Task.isCancelled { throw CancellationError() }
-            return try await self.loadNetwork(u, kind)
+            return try await self.loadNetwork(u, kind, ctx: ctx, original: g)
         }
         // R6 PHASE2：本视图 await 结束（成功/失败/取消，函数退出路径全覆盖）即撤销自己的兴趣票
         defer { if let t = ticket { inflightGate.leave(u, interest: t) } }
@@ -262,8 +268,13 @@ final class ImagePipeline: ImageLoading {
 
     // MARK: - 网络层（含解码/验证/备用图床）
 
-    /// in-flight 任务体: 拉取 + (jdb) 解码/魔数验证/备用图床重试; 成功即写两级缓存
-    private func loadNetwork(_ u: String, _ kind: CdnKind) async throws -> Data {
+    /// in-flight 任务体: 拉取 + (jdb) 解码/魔数验证/备用图床重试; 成功即写两级缓存。
+    /// ★ R9: 98t/外部图床先查配方（disabled/冷却跳过；URL 改写；headers 注入）。
+    /// original = CdnRewrite.rewrite 之前的原始 URL（★ R9: 配方按原 host 查找 ——
+    /// shtHost 嗅探会把 98t 图床 host 换成镜像，换后 host 会全部脱靶；配方命中时
+    /// 以原 URL 为基做配方改写并注入配方头，未命中保持既有嗅探/直连行为）
+    private func loadNetwork(_ u: String, _ kind: CdnKind, ctx: ImgThreadCtx? = nil,
+                             original: String? = nil) async throws -> Data {
         // 解码归属按单一分类判定（★ S12-P2 硬规则: 解码看字节不看域名 + kindOf 判定;
         // SHT/EXTERNAL 绝不解码、绝不重写）
         if CdnRewrite.isJdbImgUrl(u) {
@@ -271,10 +282,41 @@ final class ImagePipeline: ImageLoading {
             cacheWrite(u, data)
             return data
         }
-        let (data, code) = try await fetchRaw(url: u, kind: kind)
-        guard (200..<300).contains(code) else { throw FetchFailure("HTTP \(code)") }
-        cacheWrite(u, data)
-        return data
+        // ★ R9: 引擎图片配方路径（per-host headers/Referer 模板/同域改写）
+        let lookup = original ?? u
+        let host = CdnRewrite.hostOnly(lookup).lowercased()
+        var target = u
+        var headers: [String: String]? = nil
+        if !host.isEmpty {
+            await ShtImgRecipes.shared.ensureLoaded()
+            if ShtImgRecipes.shared.isDisabled(host) {
+                throw FetchFailure("sht host disabled: \(host)")
+            }
+            if ShtImgRecipes.shared.isCooling(host) {
+                throw FetchFailure("sht host cooling: \(host)")
+            }
+            if let recipe = ShtImgRecipes.shared.recipe(forHost: host) {
+                if let rewritten = recipe.rewriteUrl(lookup) { target = rewritten }
+                headers = ShtImgRecipes.shared.requestHeaders(
+                    for: recipe, ctx: ctx, fallbackReferer: CdnRewrite.refererFor(target))
+            }
+        }
+        do {
+            let (data, code) = try await fetchRaw(url: target, kind: kind, headers: headers)
+            guard (200..<300).contains(code) else {
+                if !host.isEmpty { ShtImgRecipes.shared.markFailure(host: host, code: code) }
+                throw FetchFailure("HTTP \(code)")
+            }
+            if !host.isEmpty { ShtImgRecipes.shared.markSuccess(host: host) }
+            cacheWrite(u, data)
+            return data
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // 传输层失败（fetchRaw 已做过代理回退）→ host 冷却 10min
+            if !host.isEmpty { ShtImgRecipes.shared.markFailure(host: host, code: nil, transport: true) }
+            throw error
+        }
     }
 
     /// jdb 图片: 404/410 → 备用图床; 解码/魔数不过 → 备用图床重试一次;
@@ -351,9 +393,11 @@ final class ImagePipeline: ImageLoading {
     }
 
     /// 单次尝试（transport 错误折叠为 .transport, 取消原样上抛）
+    /// ★ R9: headers = 配方头（UA/Accept-Language/Referer 覆盖 + 白名单头注入）
     private func attempt(_ url: String, kind: CdnKind, proxied: Bool,
-                         timeout: TimeInterval = 12) async throws -> AttemptResult {
-        guard let req = Self.makeRequest(url, timeout: timeout) else {
+                         timeout: TimeInterval = 12,
+                         headers: [String: String]? = nil) async throws -> AttemptResult {
+        guard let req = Self.makeRequest(url, timeout: timeout, extraHeaders: headers) else {
             return .transport("bad url")
         }
         let session = self.session(forKind: kind, proxied: proxied)
@@ -378,19 +422,20 @@ final class ImagePipeline: ImageLoading {
      * ② 直连: 403/5xx → 关闭并回退; 回退不通 → 空体响应形态返回（绝不二次 proceed）;
      * ③ 直连传输失败 → 回退一次; 无代理或代理也不通 → 原样抛出（不吞）。
      */
-    func fetchRaw(url: String, kind: CdnKind, respectMute: Bool = true) async throws -> (Data, Int) {
+    func fetchRaw(url: String, kind: CdnKind, respectMute: Bool = true,
+                  headers: [String: String]? = nil) async throws -> (Data, Int) {
         // ① 代理窗口早退
         if Perf.nowMs() < CdnRewrite.preferProxyUntil, CdnRewrite.wantProxy(url) {
-            if case .response(let data, let code) = try await attempt(url, kind: kind, proxied: true) {
+            if case .response(let data, let code) = try await attempt(url, kind: kind, proxied: true, headers: headers) {
                 return (data, code)
             }
             // 早退代理失败 → 落直连
         }
         // ② 直连
-        switch try await attempt(url, kind: kind, proxied: false) {
+        switch try await attempt(url, kind: kind, proxied: false, headers: headers) {
         case .response(let data, let code):
             if code == 403 || code >= 500 {
-                if let fb = try await fallback(url: url, kind: kind, respectMute: respectMute) {
+                if let fb = try await fallback(url: url, kind: kind, respectMute: respectMute, headers: headers) {
                     return fb
                 }
                 // 空体响应形态返回（对齐 Android: resp.newBuilder().body(空体).build()）
@@ -399,7 +444,7 @@ final class ImagePipeline: ImageLoading {
             return (data, code)
         case .transport(let msg):
             // ③ 直连网络层失败 → 代理回退; 无代理或代理也不通 → 原样抛出
-            if let fb = try await fallback(url: url, kind: kind, respectMute: respectMute) {
+            if let fb = try await fallback(url: url, kind: kind, respectMute: respectMute, headers: headers) {
                 return fb
             }
             // R7-P5: 抛 TransportFailure —— verifiedJdbFetch 据此换备用图床
@@ -411,10 +456,11 @@ final class ImagePipeline: ImageLoading {
     /// - 开关关闭 → 直接不做代理回退;
     /// - respectMute 且静音期内 → null（图片加载静音; 嗅探 respectMute=false 每次都尽力）;
     /// - 成功 → preferProxyUntil = now + 10 分钟; 404/502 或失败 → 静音 2 分钟。
-    private func fallback(url: String, kind: CdnKind, respectMute: Bool) async throws -> (Data, Int)? {
+    private func fallback(url: String, kind: CdnKind, respectMute: Bool,
+                          headers: [String: String]? = nil) async throws -> (Data, Int)? {
         guard CdnRewrite.wantProxy(url) else { return nil }
         if respectMute && Perf.nowMs() < CdnRewrite.fallbackBlockedUntil { return nil }
-        if case .response(let data, let code) = try await attempt(url, kind: kind, proxied: true, timeout: 10) {
+        if case .response(let data, let code) = try await attempt(url, kind: kind, proxied: true, timeout: 10, headers: headers) {
             if (200..<300).contains(code) {
                 CdnRewrite.preferProxyUntil = Perf.nowMs() + 10 * 60_000
                 return (data, code)
@@ -428,13 +474,18 @@ final class ImagePipeline: ImageLoading {
 
     /// 每个请求注入 DESKTOP_UA + refererFor(url)（值逐字; cookie 供嗅探 _safe 流程）
     static func makeRequest(_ url: String, timeout: TimeInterval = 12,
-                            cookie: String? = nil) -> URLRequest? {
+                            cookie: String? = nil,
+                            extraHeaders: [String: String]? = nil) -> URLRequest? {
         guard let u = URL(string: url) else { return nil }
         var req = URLRequest(url: u)
         req.timeoutInterval = timeout
         req.setValue(CdnRewrite.DESKTOP_UA, forHTTPHeaderField: "User-Agent")
         req.setValue(CdnRewrite.refererFor(url), forHTTPHeaderField: "Referer")
         if let cookie { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
+        // ★ R9: 配方头覆盖默认值（UA/Referer/白名单头）
+        for (name, value) in (extraHeaders ?? [:]) {
+            req.setValue(value, forHTTPHeaderField: name)
+        }
         return req
     }
 

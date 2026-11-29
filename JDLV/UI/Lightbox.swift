@@ -32,13 +32,17 @@ enum LightboxMetrics {
 struct Lightbox: View {
     let urls: [String]
     var initialIndex: Int = 0
+    /// ★ R9: 98t 图片线程上下文（配方 Referer 渲染；全页同一帖）
+    var imgCtx: ImgThreadCtx? = nil
     var onClose: () -> Void
 
     @State private var index: Int
 
-    init(urls: [String], initialIndex: Int = 0, onClose: @escaping () -> Void) {
+    init(urls: [String], initialIndex: Int = 0, imgCtx: ImgThreadCtx? = nil,
+         onClose: @escaping () -> Void) {
         self.urls = urls
         self.initialIndex = initialIndex
+        self.imgCtx = imgCtx
         self.onClose = onClose
         _index = State(initialValue: max(0, min(initialIndex, max(0, urls.count - 1))))
     }
@@ -69,7 +73,7 @@ struct Lightbox: View {
     private var pager: some View {
         TabView(selection: $index) {
             ForEach(urls.indices, id: \.self) { i in
-                ZoomableImage(url: urls[i],
+                ZoomableImage(url: urls[i], imgCtx: imgCtx,
                               onPrev: { go(-1) },
                               onNext: { go(1) })
                     .tag(i)

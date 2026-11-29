@@ -414,6 +414,7 @@ enum SettingsEffects {
         CdnRewrite.applyHostOnly()
         if e.db {
             Db.reset()
+            ShtImgRecipes.shared.invalidate()   // ★ R9: 连接目标/数据源变更 → 配方快照失效
             SettingsDiagnostics.clearQueryCache()
         }
         if e.db || e.cdn {

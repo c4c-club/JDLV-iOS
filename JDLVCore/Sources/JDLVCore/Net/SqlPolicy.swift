@@ -207,6 +207,8 @@ public enum SqlPolicy {
             reg("sht.sem.cand", #"select tid from (sht_)?threads( where .*)? order by post_date desc limit \?"#, "idx", "idx_date 候选 (不 JOIN)"),
             reg("sht.sem.emb", #"select tid, emb from sht_thread_embs where tid in \(.+\)"#, "pk", "PK IN 二进制拉取"),
             reg("sht.sem.fp", #"select .* from (sht_)?sem_meta limit 1"#, "probe", "模型指纹探测"),
+            // ★ R9: 98t 图片下载配方快照（引擎 img_download_recipe 镜像, ≤2k 行）
+            reg("sht.img.recipes", #"select host, recipe_version, recipe_json from img_download_recipe"#, "probe", "图片下载配方快照 (R9 引擎移植)"),
             // sht 导出
             reg("sht.export.page", #"select t\.tid, t\.title, t\.post_date, t\.board_name from (sht_)?threads t( where .*)? order by t\.post_date desc limit \? offset \?"#, "idx", "MATCH/索引筛选 + LIMIT 分批"),
             reg("sht.export.magnets", #"select tid, hash from (sht_)?magnets where tid in \(.+\)"#, "idx", "PK(tid) IN (R8 无 size)"),

@@ -32,6 +32,8 @@ struct AspectImage: View {
     var onRetry: (() -> Void)? = nil
     /// R7-P5: 加载终态回调（nocover/loading/ok/failed）—— 头像成功率 AX 通道用
     var onPhase: ((String) -> Void)? = nil
+    /// ★ R9: 98t 图片线程上下文（配方 Referer 模板渲染；jdb/头像位恒 nil）
+    var imgCtx: ImgThreadCtx? = nil
 
     @Environment(\.appTheme) private var theme
     @State private var phase: Phase = .loading
@@ -161,7 +163,8 @@ struct AspectImage: View {
         onPhase?("loading")
         let kind = CdnRewrite.kindOf(url)
         let img = await ImagePipeline.shared.image(url: url, kind: kind, half: halfMode,
-                                                   maxPixel: maxPixel, ticket: loadTicket)
+                                                   maxPixel: maxPixel, ticket: loadTicket,
+                                                   ctx: imgCtx)
         if Task.isCancelled { return }
         if let img {
             image = img

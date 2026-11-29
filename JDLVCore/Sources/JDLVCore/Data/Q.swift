@@ -1137,6 +1137,7 @@ public enum Q {
         let want = [
             "tid", "title", "cat_name", "board", "board_name", "type",
             "post_date", "last_checked", "magnet_count", "article_words", "paywalled", "author",
+            "url",   // ★ R9: 配方 Referer 模板渲染上下文（threads.url）
         ]
         let have = await Db.cols("sht", tt)
         let cols = want.filter { have.contains($0) }

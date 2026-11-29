@@ -165,6 +165,8 @@ struct ShtCard: View {
     let viewMode: Int
     var read: Bool = false
     var fav: Bool = false
+    /// ★ R9: 98t 图片线程上下文（配方 Referer 模板渲染）
+    var imgCtx: ImgThreadCtx? = nil
     var onClick: () -> Void
 
     @Environment(\.appTheme) private var theme
@@ -201,7 +203,7 @@ struct ShtCard: View {
                     AspectImage(url: coverUrl,
                                 ratio: coverRatio,
                                 half: viewMode == 0,      // 小图也按"取右半"设置生效
-                                radius: 0)
+                                radius: 0, imgCtx: imgCtx)
                 }
                 AppText(metaText, lvl: .meta, maxLines: 1, tight: true)
                     .padding(.horizontal, ComponentMetrics.cardPadding)

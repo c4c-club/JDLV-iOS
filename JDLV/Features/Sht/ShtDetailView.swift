@@ -20,6 +20,13 @@ struct ShtDetailView: View {
     let tid: String
 
     @StateObject private var vm: ShtDetailVM
+
+    /// ★ R9: 配方 Referer 渲染上下文（tid + threads.url；url 空 → nil 走默认头）
+    private var detailCtx: ImgThreadCtx? {
+        let url = data.threadUrl.trimmingCharacters(in: .whitespaces)
+        guard !url.isEmpty, let tid = Int64(data.tid) else { return nil }
+        return ImgThreadCtx(tid: tid, threadUrl: url)
+    }
     @StateObject private var rs: ReaderStyleStore
 
     @EnvironmentObject private var store: SettingsStore
@@ -71,7 +78,7 @@ struct ShtDetailView: View {
             ReaderStyleSheet(rs: rs)
         }
         .fullScreenCover(item: $lightbox) { lb in
-            Lightbox(urls: lb.urls, initialIndex: lb.index) { lightbox = nil }
+            Lightbox(urls: lb.urls, initialIndex: lb.index, imgCtx: detailCtx) { lightbox = nil }
         }
         .onAppear {
             rs.attach(store)   // rd_* 回读（首 attach 后不再覆盖会话内修改）
@@ -147,7 +154,8 @@ struct ShtDetailView: View {
                 ForEach(data.blocks.indices, id: \.self) { i in
                     let b = data.blocks[i]
                     if b.isImage {
-                        AspectImage(url: b.i ?? "", ratio: 1.5, fill: false)
+                        AspectImage(url: b.i ?? "", ratio: 1.5, fill: false,
+                                    imgCtx: detailCtx)
                             .contentShape(Rectangle())
                             .onTapGesture {
                                 let urls = data.blocks.compactMap { $0.isImage ? $0.i : nil }
@@ -274,7 +282,8 @@ struct ShtDetailView: View {
             VStack(spacing: 8) {
                 ForEach(data.images.indices, id: \.self) { i in
                     // 整帖通栏（宽满、宽高比 1.5、fit 不裁切）
-                    AspectImage(url: data.images[i], ratio: 1.5, fill: false, radius: 0)
+                    AspectImage(url: data.images[i], ratio: 1.5, fill: false, radius: 0,
+                                imgCtx: detailCtx)
                         .contentShape(Rectangle())
                         .onTapGesture { openLightbox(i) }
                 }
@@ -283,7 +292,8 @@ struct ShtDetailView: View {
             sectionTitle("截图 (\(data.images.count) 张, 点击放大)")   // 注意：无「共」字
             VStack(spacing: 8) {
                 ForEach(data.images.indices, id: \.self) { i in
-                    AspectImage(url: data.images[i], ratio: 1.5, fill: false)
+                    AspectImage(url: data.images[i], ratio: 1.5, fill: false,
+                                imgCtx: detailCtx)
                         .contentShape(Rectangle())
                         .onTapGesture { openLightbox(i) }
                 }

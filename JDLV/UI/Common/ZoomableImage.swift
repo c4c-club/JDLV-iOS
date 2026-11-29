@@ -17,6 +17,8 @@ struct ZoomableImage: View {
     let url: String
     var onPrev: () -> Void = {}
     var onNext: () -> Void = {}
+    /// ★ R9: 98t 图片线程上下文（配方 Referer 模板渲染；jdb 灯箱位恒 nil）
+    var imgCtx: ImgThreadCtx? = nil
 
     @State private var image: UIImage? = nil
     @State private var failed = false
@@ -63,7 +65,8 @@ struct ZoomableImage: View {
         failed = false
         let kind = CdnRewrite.kindOf(url)
         let img = await ImagePipeline.shared.image(url: url, kind: kind, half: 2,
-                                                   maxPixel: 0, ticket: ticket)
+                                                   maxPixel: 0, ticket: ticket,
+                                                   ctx: imgCtx)
         if Task.isCancelled { return }
         image = img
         failed = (img == nil)

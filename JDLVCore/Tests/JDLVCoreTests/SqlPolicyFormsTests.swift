@@ -122,6 +122,11 @@ final class SqlPolicyFormsTests: XCTestCase {
         assertOk("SELECT COUNT(*) c FROM ranking_current WHERE list_id = ?")
     }
 
+    /// sht.img.recipes（★ R9: ShtImgRecipes 加载器逐字）
+    func testR9_shtImgRecipes() {
+        assertOk("SELECT host, recipe_version, recipe_json FROM img_download_recipe", which: "sht")
+    }
+
     // MARK: - 未受改动影响的代表形态（回归哨兵：改动不得误伤既有模板）
 
     func testR8_unchangedFormsStillPass() {
