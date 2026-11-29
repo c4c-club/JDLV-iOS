@@ -7,16 +7,18 @@ import XCTest
 /// SQL 文本逐字取自调用点（JdbSearch / Q / ShtSearch / SemanticEngine），改 SQL 必同步改这里。
 final class SqlPolicyFormsTests: XCTestCase {
 
-    private func assertOk(_ sql: String, which: String = "jdb",
+    private func assertOk(_ sql: String, which: String = "jdb", _ note: String = "",
                           file: StaticString = #filePath, line: UInt = #line) {
         let v = SqlPolicy.check(which, sql)
-        XCTAssertNil(v, "SQL 未命中模板: \(v ?? "") :: \(sql)", file: file, line: line)
+        let detail = note.isEmpty ? "" : "\(note) :: "
+        XCTAssertNil(v, "\(detail)SQL 未命中模板: \(v ?? "") :: \(sql)", file: file, line: line)
     }
 
-    private func assertRejected(_ sql: String, which: String = "jdb",
+    private func assertRejected(_ sql: String, which: String = "jdb", _ note: String = "",
                                 file: StaticString = #filePath, line: UInt = #line) {
         let v = SqlPolicy.check(which, sql)
-        XCTAssertNotNil(v, "旧形态应已被模板淘汰却仍合规 :: \(sql)", file: file, line: line)
+        let detail = note.isEmpty ? "" : "\(note) :: "
+        XCTAssertNotNil(v, "\(detail)旧形态应已被模板淘汰却仍合规 :: \(sql)", file: file, line: line)
     }
 
     // MARK: - R8 改动形态（新库）
