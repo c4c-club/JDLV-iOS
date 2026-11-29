@@ -147,11 +147,12 @@ struct HistoryChipsRow: View {
     }
 }
 
-// MARK: - 资讯/热评入口 chips（C2.5：两枚 FilterChip 各 weight(1)）
+// MARK: - 资讯/热评/榜单入口 chips（C2.5 三枚；★ R8 加榜单）
 
 struct HomeEntriesRow: View {
     var onArticles: () -> Void
     var onHotReviews: () -> Void
+    var onRankings: (() -> Void)? = nil   // ★ R8：nil 隐藏（兼容旧调用点）
 
     @Environment(\.appTheme) private var theme
 
@@ -159,6 +160,9 @@ struct HomeEntriesRow: View {
         HStack(spacing: 8) {
             entryChip(SearchCopy.entriesArticles, id: "entry_articles", action: onArticles)
             entryChip(SearchCopy.entriesHotReviews, id: "entry_hotreviews", action: onHotReviews)
+            if let onRankings {
+                entryChip(SearchCopy.entriesRankings, id: "entry_rankings", action: onRankings)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)

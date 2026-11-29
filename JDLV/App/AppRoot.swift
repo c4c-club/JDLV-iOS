@@ -386,6 +386,8 @@ private struct RouteDestination: View {
                 HotReviewsView()   // P9e：热评（周期/批次 chips + 行卡 + 弹层）
             case .top250:
                 Top250View()   // P9e：TOP250（自绘顶栏 + 年份 chips + MovieCard 网格）
+            case .rankings:
+                RankingsView()   // ★ R8：榜单（family/榜单 chips + Top250Row/ActorCard）
             case .lookup(let payload):
                 LookupView(payload: payload)   // P9b：反查结果页（独立 VM + skipBind）
             }

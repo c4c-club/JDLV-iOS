@@ -208,7 +208,8 @@ struct HomeView: View {
             }
             if vm.items == nil {
                 HomeEntriesRow(onArticles: { router.push(.articles) },
-                               onHotReviews: { router.push(.hotreviews) })
+                               onHotReviews: { router.push(.hotreviews) },
+                               onRankings: { router.push(.rankings) })
                     .padding(.top, 4)
             }
             if historyVisible {

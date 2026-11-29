@@ -194,9 +194,10 @@ enum SearchCopy {
     static let modeExact = "精确"
     static let modeFuzzy = "模糊"
 
-    // 资讯/热评入口（C2.5）
+    // 资讯/热评/榜单入口（C2.5；★ R8 加榜单第三枚）
     static let entriesArticles = "资讯"
     static let entriesHotReviews = "热评"
+    static let entriesRankings = "榜单"
 }
 
 // MARK: - SearchVM（@MainActor ObservableObject；等价 Android SearchVm）

@@ -31,6 +31,8 @@ enum Route: Hashable {
     case hotreviews
     /// TOP250 完整页
     case top250
+    /// ★ R8：榜单页（ranking_lists / ranking_current 榜单族）
+    case rankings
     /// 反查压栈：payload = LookupCodec.encode(spec)；解码失败兜底空态
     case lookup(String)
 }
