@@ -88,6 +88,18 @@ final class LayoutAuditUITests: XCTestCase {
 
     private func openTab(_ app: XCUIApplication, _ route: String) {
         let btn = app.buttons["tab_" + route]
+        if !btn.waitForExistence(timeout: 12) {
+            // ★ R9（run 46322150297 实证 tab_favs not found）：navBack 在 AX 竞态下
+            //   未真正出栈 → 仍停在二级页，TabBar 设计性隐藏 → tab 按钮不存在。
+            //   回退 ≤2 层后重查（与 SettingsUITests 树级缺席恢复同族加固）。
+            for _ in 0..<2 {
+                let back = app.navigationBars.buttons.firstMatch
+                guard back.exists && back.isHittable else { break }
+                back.tap()
+                usleep(800_000)
+                if btn.exists { break }
+            }
+        }
         XCTAssertTrue(btn.waitForExistence(timeout: 12), "tab_\(route) not found")
         if btn.isHittable { btn.tap() } else {
             btn.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
