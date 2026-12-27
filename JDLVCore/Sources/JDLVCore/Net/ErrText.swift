@@ -1,11 +1,12 @@
 import Foundation
-import MySQLNIO
+import PostgresNIO
 
 /// 异常分类与用户文案（对齐 Android ErrText.kt）。
 /// 只有 isConn 判定为"连接级"的异常才允许出现"不可达"字样。
+/// T01：仅做 PostgreSQL 编译所需的最小适配；SQLSTATE 分类和文案映射在 T03 完整实现。
 public enum ErrText {
 
-    /// 有明确语义的 MySQL 错误码：1044/1045 账号, 1049 库名, 1146 表, 1054 列, 1064 语法
+    /// 有明确语义的 MySQL 错误码（历史常量，T03 改为 PG SQLSTATE 语义）
     static let SEMANTIC_CODES: Set<Int> = [1044, 1045, 1049, 1146, 1054, 1064]
 
     /// 消息兜底标记（连接失败类）
@@ -40,17 +41,11 @@ public enum ErrText {
         if let db = e as? DbError {
             return sqlMsg(db.errorCode, db.sqlState, db.message)
         }
-        if let mio = e as? MySQLNIO.MySQLError {
-            switch mio {
-            case .server(let p):
-                return sqlMsg(Int(p.errorCode.rawValue), p.sqlState, p.errorMessage)
-            case .duplicateEntry(let m):
-                return "数据库错误 1062：\(String(m.prefix(60)))"
-            case .invalidSyntax(let m):
-                return "SQL 语法错误（内部错误，已记录日志）"
-            default:
-                return "查询失败：\(short(e))"
+        if let pg = e as? PSQLError {
+            if let st = pg.serverInfo?[.sqlState] {
+                return "数据库错误 \(st)：\(String((pg.serverInfo?[.message] ?? "").prefix(60)))"
             }
+            return "查询失败：\(short(e))"
         }
         return "查询失败：\(short(e))"
     }
@@ -88,20 +83,16 @@ public enum ErrText {
             if let code = db.errorCode, SEMANTIC_CODES.contains(code) { return false }
             return db.kind == .connection || hasMarker(db.message)
         }
-        if let mio = e as? MySQLNIO.MySQLError {
-            switch mio {
-            case .server(let p):
-                // 明确语义错误码: 服务器可达, 不算连接级（先于消息兜底，保持 Android 偏差记录语义）
-                if let st = p.sqlState, st.hasPrefix("08") { return true }
-                if SEMANTIC_CODES.contains(Int(p.errorCode.rawValue)) { return false }
-                return hasMarker(p.errorMessage)
-            case .closed, .secureConnectionRequired:
-                return true
-            case .unsupportedAuthPlugin, .authPluginDataError:
-                return false
-            default:
-                return hasMarker(mio.message)
-            }
+        if let pg = e as? PSQLError {
+            if let st = pg.serverInfo?[.sqlState], st.hasPrefix("08") { return true }
+            // 其余 SQLSTATE 分类留待 T03；这里仅把明确的连接层错误码视为连接级
+            let connCodes: [PSQLError.Code] = [
+                .connectionError, .clientClosedConnection, .serverClosedConnection,
+                .uncleanShutdown, .sslUnsupported, .failedToAddSSLHandler,
+                .receivedUnencryptedDataAfterSSLRequest, .poolClosed,
+            ]
+            if connCodes.contains(pg.code) { return true }
+            return hasMarker("\(pg)")
         }
         let typeName = String(describing: type(of: e))
         if CONN_TYPE_MARKERS.contains(where: { typeName.contains($0) }) { return true }

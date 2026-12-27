@@ -1,5 +1,5 @@
 import Foundation
-import MySQLNIO
+import PostgresNIO
 
 // Db 门面（对齐 Android data/Db.kt）：连接与执行在 MySQLPool；本层保留
 // init/query/scalar/check/reset/tables/tableOf/cols/offline 标记形状。

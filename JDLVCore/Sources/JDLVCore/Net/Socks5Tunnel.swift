@@ -1,9 +1,10 @@
 import Foundation
-import MySQLNIO
+import NIOCore
+import NIOPosix
 
 // SOCKS5 隧道（对齐规划 §4.3）：本机 127.0.0.1 监听（随机端口），每条入站连接
 // 向 SOCKS 代理发起握手（无认证 / 用户名口令），CONNECT 固定目标（真实 db host:port），
-// 成功后双向字节泵。MySQLNIO 指向 127.0.0.1:<tunnelPort>（透明中继，对内不是 SOCKS 服务器），
+// 成功后双向字节泵。PostgresNIO 指向 127.0.0.1:<tunnelPort>（透明中继，对内不是 SOCKS 服务器），
 // serverHostname 仍填真实主机（保 TLS SNI）。
 // Android 的 JVM 全局 socksProxy 属性在 iOS 不存在，本隧道即其等价物。
 
@@ -159,7 +160,7 @@ public final class Socks5Tunnel {
     }
 
     /// 进程级 event loop（不随实例销毁：与 MySQLPool 同口径，禁止 syncShutdownGracefully ——
-    /// 强关在途命令的 channel 会触发 MySQLNIO 断言 → SIGILL）
+    /// 强关在途命令的 channel 会触发 NIO 断言 → SIGILL）
     private static let sharedGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
 
     public private(set) var listenPort: UInt16 = 0

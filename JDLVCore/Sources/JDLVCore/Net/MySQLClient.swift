@@ -1,19 +1,22 @@
 import Foundation
-import MySQLNIO
+import PostgresNIO
+import NIOCore
+import NIOPosix
 
-// 单连接客户端（集成测试 / 探活专用）。生产查询走 MySQLPool。
+// 单连接客户端（集成测试 / 探活专用）。生产查询走 MySQLPool（Postgres 实现）。
 
 public final class MySQLClient {
     public let settings: MySQLPoolSettings
     private let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-    private var conn: MySQLConnection?
+    private let logger = Logger(label: "com.jdlv.ios.postgres.single")
+    private var conn: PostgresConnection?
 
     public init(settings: MySQLPoolSettings) {
         self.settings = settings
     }
 
     public func connect(_ which: String = "jdb") async throws {
-        conn = try await ConnFactory.connect(which, settings, on: group)
+        conn = try await ConnFactory.connect(which, settings, on: group, logger: logger)
     }
 
     public func query(_ sql: String, _ params: [SQLValue?] = [], timeoutSec: Int? = nil)
@@ -21,13 +24,13 @@ public final class MySQLClient {
         guard let conn else {
             throw DbError(kind: .connection, message: "not connected")
         }
-        let binds: [MySQLData] = params.map { MySQLPool.toMySQLData($0) }
+        let binds: [PostgresData] = params.map { MySQLPool.toPostgresData($0) }
         let ts = timeoutSec ?? settings.queryTimeout
         let box = OneShot<[Row]>(on: conn.eventLoop)
         let fut = conn.query(sql, binds)
         fut.whenComplete { r in
             switch r {
-            case .success(let rows): box.succeed(rows.map(MySQLPool.normRow))
+            case .success(let result): box.succeed(result.rows.map(MySQLPool.normRow))
             case .failure(let e): box.fail(e)
             }
         }
@@ -43,7 +46,7 @@ public final class MySQLClient {
                 MySQLPool.pinned.add(conn)
                 fut.whenComplete { [conn] _ in
                     Task {
-                        _ = try? await awaitFuture(conn.close())
+                        _ = try? await conn.close()
                         MySQLPool.pinned.remove(conn)
                     }
                 }
@@ -62,7 +65,7 @@ public final class MySQLClient {
 
     public func close() async {
         if let conn {
-            _ = try? await awaitFuture(conn.close())
+            _ = try? await awaitFuture(conn.close() as EventLoopFuture<Void>)
         }
         conn = nil
     }
@@ -72,9 +75,9 @@ public final class MySQLClient {
     deinit {
         if let conn, !conn.isClosed {
             // R9/R5：deinit 不阻塞等待（close 走 fire-and-forget；正常路径由 close() 完成）
-            _ = conn.close()
+            _ = conn.close() as EventLoopFuture<Void>
         }
         conn = nil
-        // 不做 group.syncShutdownGracefully（可能强关在途命令 channel → MySQLNIO 断言）
+        // 不做 group.syncShutdownGracefully（可能强关在途命令 channel → 断言）
     }
 }
