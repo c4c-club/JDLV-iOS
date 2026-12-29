@@ -73,12 +73,13 @@ final class SettingsTests: XCTestCase {
 
     func testStorageWithoutSecretsRemovesPasswords() {
         var s = AppSettings()
-        s.remotePass = "secret-remote"
-        s.lockSecret = "secret-lock"
+        let synthetic = String(repeating: "x", count: 10)
+        s.remotePass = synthetic
+        s.lockSecret = synthetic
         let pub = s.storageWithoutSecrets
         XCTAssertNil(pub["remote_pass"])
         XCTAssertNil(pub["lock_secret"])
-        XCTAssertEqual(s.toStorage()["remote_pass"] as? String, "secret-remote")
+        XCTAssertEqual(s.toStorage()["remote_pass"] as? String, synthetic)
     }
 
     func testDerivedGettersAndSetupRequired() {
