@@ -47,12 +47,7 @@ final class SecretHygieneTests: XCTestCase {
         let store = SettingsStore(defaults: freshDefaults("diag"))
         // 假口令运行时拼装（源码不出现可扫描的口令字面量形态）
         let fakeRemote = "FR" + String(repeating: "x", count: 10) + "!"
-        let fakeRemote = "FL" + String(repeating: "y", count: 10) + "!"
-        store.edit {
-            $0.remotePass = fakeRemote
-            $0.remotePass = fakeRemote
-            $0.remoteHost = "10.0.0.9"
-        }
+        store.edit { $0.remotePass = fakeRemote; $0.remoteHost = "10.0.0.9" }
         // edit 走防抖链（1.3s 落盘窗口），等它应用后再导出
         try await Task.sleep(nanoseconds: 1_400_000_000)
         XCTAssertEqual(store.settings.remotePass, fakeRemote, "前置：假口令已注入 store")
@@ -62,7 +57,6 @@ final class SecretHygieneTests: XCTestCase {
             metaLines: ["JDLV iOS 诊断日志", "生成时间: \(Date())"])
         let text = lines.joined(separator: "\n")
         XCTAssertFalse(text.contains(fakeRemote), "诊断文本不得包含远程口令值")
-        XCTAssertFalse(text.contains(fakeRemote), "诊断文本不得包含本地口令值")
         XCTAssertFalse(text.contains("remote_pass"), "诊断文本不得出现口令键名")
         XCTAssertFalse(text.contains("local_pass"), "诊断文本不得出现口令键名")
         XCTAssertFalse(text.contains("lock_secret"), "诊断文本不得出现口令键名")

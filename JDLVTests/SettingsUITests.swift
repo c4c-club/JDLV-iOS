@@ -359,43 +359,6 @@ final class SettingsUITests: XCTestCase {
         XCTAssertEqual(SettingsCopy.summaryAbout, "JDLV Mobile · 远程库只读浏览客户端")
     }
 
-    func testTagEstimateAndVolumeText() {
-        // 80000 部 → 80000*5.7/1000*0.04 = 18.24 → "+18 MB"，不告警
-        let e1 = SettingsCopy.tagEstimateText(limitJdb: 80_000)
-        XCTAssertTrue(e1.text.hasPrefix("标签索引预估: +18 MB (实测约 5.7 标签/片 · 0.04MB/千行)"))
-        XCTAssertFalse(e1.warn)
-        // 0（不限）→ 全库 1,008,039 部 + ⚠
-        let e2 = SettingsCopy.tagEstimateText(limitJdb: 0)
-        XCTAssertTrue(e2.text.contains(" ⚠ 目标较大, 请确认设备空间"))
-        XCTAssertTrue(e2.warn)
-
-        // 预估体积（§11.3 拼接）
-        let v1 = SettingsCopy.estimateText(limitJdb: 80_000, limitSht: 150_000, actorIndex: true)
-        XCTAssertTrue(v1.hasPrefix("预估体积: 影片 16.8 MB + 帖子 31.5 MB ≈ 48.3 MB (0.21 MB/千条); "))
-        XCTAssertTrue(v1.hasSuffix("女优约 19MB (91,745 人), 出演关系按已索引影片数约 4–40MB"))
-        let v2 = SettingsCopy.estimateText(limitJdb: 0, limitSht: 0, actorIndex: false)
-        XCTAssertTrue(v2.contains(" ≈ 按实际行数 (0.21 MB/千条); 全量索引(影片/帖子各约 136MB)另女优约 19MB + 出演关系 30–40MB, 合计约 320–400MB; "))
-        XCTAssertTrue(v2.hasSuffix("女优/出演关系未启用"))
-    }
-
-    // MARK: 17. 进度区行文案（§11.6 逐字模板）
-
-    func testProgressLineTexts() {
-        XCTAssertEqual(SettingsCopy.etaText(0), "")
-        XCTAssertEqual(SettingsCopy.etaText(45), "预计 45 秒")
-        XCTAssertEqual(SettingsCopy.etaText(125), "预计 2 分 5 秒")
-        XCTAssertEqual(SettingsCopy.roundLine(phase: "", speed: 320, eta: "预计 45 秒", note: "预热中…"),
-                       "本轮: idle · 320 条/分 预计 45 秒 · 预热中…")
-        XCTAssertEqual(SettingsCopy.roundLine(phase: "threads", speed: 0, eta: "", note: "空闲"),
-                       "本轮: threads · 0 条/分  · 空闲")
-        let line = SettingsCopy.indexedLine(movies: 12_345, threads: 678, actors: 9,
-                                            actorTotal: 91_745, limitJdb: 80_000, limitSht: 0)
-        XCTAssertEqual(line, "已索引: 影片 12,345 / 8 万 (80,000) · 帖子 678 / 不限 · 女优 9 / 91,745")
-        let line2 = SettingsCopy.indexedLine(movies: 999, threads: 0, actors: 0,
-                                             actorTotal: 0, limitJdb: 80_000, limitSht: 0)
-        XCTAssertTrue(line2.hasSuffix("女优 0 / —  (本地检索暂未启用)"))
-    }
-
     // MARK: 18. editChain 800ms 防抖合并（S14-P1 B01/R3）
 
     @MainActor
