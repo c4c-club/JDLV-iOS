@@ -21,10 +21,9 @@ let package = Package(
                 .product(name: "PostgresNIO", package: "postgres-nio"),
             ],
             // P5 本地存储层: sqlite3（Store/SQLite.swift, Apple 走系统模块/Linux 走 @_silgen_name 绑定）
-            // + z（Store/PageCache.swift 手写 zlib gzip 绑定）
+            // T07 移除 PageCache gzip 后不再需要 z linker；仅保留 sqlite3.
             linkerSettings: [
                 .linkedLibrary("sqlite3"),
-                .linkedLibrary("z"),
             ]),
         .testTarget(
             name: "JDLVCoreTests",

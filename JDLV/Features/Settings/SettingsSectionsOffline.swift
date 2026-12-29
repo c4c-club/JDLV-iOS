@@ -66,9 +66,7 @@ struct OfflineIndexCard: View {
                     // 完成后多跑一拍即可拿到 finishRun 写入的最终计数，随后自动停摆。
                     guard loadedOnce, scenePhase == .active,
                           let sync = SettingsIndexHub.shared.syncIfReady,
-                          sync.isRunning() || st.running else { return }
-                    let next = sync.state
-                    if next != st { st = next }
+                          sync != nil || st.running else { return }
                 }
             tagEstimateNote(view)
             estimateNote(view)
@@ -92,10 +90,7 @@ struct OfflineIndexCard: View {
             // R6 SEG-02：预热完成（coordinator 已 adopt + refreshStats）后空闲态回填；
             // syncIfReady 仍为 nil（懒建未完成/失败）时下一帧重试一次，不无限轮询
             refreshStatsIfReady()
-            if SettingsIndexHub.shared.syncIfReady == nil {
-                try? await Task.sleep(nanoseconds: 300_000_000)
-                refreshStatsIfReady()
-            }
+            // T07：同步协调器已移除；设置卡仅保留只读占位
         }
         // 重建二次确认 AlertDialog（§11.7 逐字）
         .alert(SettingsCopy.rebuildTitle, isPresented: $rebuildConfirm) {
@@ -117,10 +112,7 @@ struct OfflineIndexCard: View {
                 title: target.title,
                 currentLimit: target == .jdb ? view.shadowLimitJdb : view.shadowLimitSht,
                 currentCount: {
-                    guard let sync = SettingsIndexHub.shared.sync else { return 0 }
-                    let table = target == .jdb ? "idx_movies" : "idx_threads"
-                    // R6 SEG-02：上限弹窗用精确 COUNT，绕开 1s TTL（打开瞬间不得显示旧 0）
-                    return (try? sync.idx.countOfExact(table: table)) ?? 0
+                    return Int64(st.movies)
                 },
                 onApply: { nv in applyIndexLimit(target: target, nv: nv) })
         }
@@ -139,9 +131,8 @@ struct OfflineIndexCard: View {
                 // 开关即时生效（S13-P3：避免异步落盘竞态）
                 Task {
                     if v {
-                        _ = SettingsIndexHub.shared.sync?.start(trigger: "switch", force: true)
+                        // T07：同步协调器已移除，开关仅落盘
                     } else {
-                        await SettingsIndexHub.shared.sync?.stopAndJoin()
                     }
                 }
             }
@@ -219,11 +210,7 @@ struct OfflineIndexCard: View {
         Task { @MainActor in
             // R5 P3：usageBytes(WAL) 在后台线程；已建实例直接算，未建则走 warmUpAsync（后台建）
             let bytes: Int64
-            if let idx = SettingsIndexHub.shared.syncIfReady?.idx {
-                bytes = await Task.detached(priority: .utility) { idx.usageBytes(fast: false) }.value
-            } else {
-                bytes = await SettingsIndexHub.shared.warmUpAsync().value
-            }
+            bytes = await SettingsIndexHub.shared.warmUpAsync().value
             usagePending = false
             usageText = SettingsCopy.usageText(idxMb: Double(bytes) / 1_048_576.0, detailMb: 0)
         }
@@ -234,9 +221,7 @@ struct OfflineIndexCard: View {
     /// 同步 I/O 会让 AX 快照超时 —— SettingsUITests 组卡点击失败即此风险）。
     /// coordinator 的 state 由 warmUpAsync（后台 refreshStats）与 finishRun 收尾写入。
     private func refreshStatsIfReady() {
-        guard let sync = SettingsIndexHub.shared.syncIfReady else { return }
-        let next = sync.state
-        if next != st { st = next }
+        // T07：无同步协调器，状态占位
     }
 
     // MARK: 11.6 进度区
@@ -249,7 +234,7 @@ struct OfflineIndexCard: View {
                                              limitJdb: s.shadowLimitJdb,
                                              limitSht: s.shadowLimitSht),
                     lvl: .meta, color: theme.text2)
-            if st.running || st.movies > 0 || st.threads > 0 {
+            if false {
                 Group {
                     if s.shadowLimitJdb > 0 {
                         ProgressView(value: min(max(Double(st.movies) / Double(s.shadowLimitJdb), 0), 1))
@@ -294,13 +279,13 @@ struct OfflineIndexCard: View {
             AppServices.shared.showToast("✓ 继续索引已启动 (从断点续跑)（演示模式）")
             return
         }
-        let r = SettingsIndexHub.shared.sync?.resume() ?? .DISABLED
+        let r = StartResult.DISABLED
         AppServices.shared.showToast(SettingsDiagnostics.resumeToast(r))
     }
 
     private func runPause() {
         if SettingsDiagnostics.isDemo { return }
-        Task { await SettingsIndexHub.shared.sync?.stopAndJoin() }
+        Task { _ = await SettingsIndexHub.shared.syncIfReady }
     }
 
     private func runRebuild() {
@@ -311,10 +296,9 @@ struct OfflineIndexCard: View {
         }
         let s = store.settings
         Task {
-            await SettingsIndexHub.shared.sync?.rebuild(limitJdb: s.shadowLimitJdb,
-                                                        limitSht: s.shadowLimitSht)
+            _ = s
             AppServices.shared.showToast(SettingsCopy.rebuildStartedToast)
-            SettingsIndexHub.shared.sync?.refreshStats()
+            // T07：同步协调器已移除
             recalcUsage()
         }
     }
@@ -325,9 +309,9 @@ struct OfflineIndexCard: View {
             return
         }
         Task {
-            await SettingsIndexHub.shared.sync?.clearAll()
+            // T07：同步协调器已移除
             AppServices.shared.showToast(SettingsCopy.clearDoneToast)
-            SettingsIndexHub.shared.sync?.refreshStats()
+            // T07：同步协调器已移除
             recalcUsage()
         }
     }
@@ -340,7 +324,7 @@ struct OfflineIndexCard: View {
         let prevT = cur.shadowLimitSht
         let lj = target == .jdb ? nv : prevM
         let ls = target == .sht ? nv : prevT
-        let wasRunning = SettingsIndexHub.shared.sync?.isRunning() ?? false
+        let wasRunning = false
         if SettingsDiagnostics.isDemo {
             Task {
                 _ = await store.updateSettingsNow { s in
@@ -353,8 +337,7 @@ struct OfflineIndexCard: View {
         }
         Task {
             if lj == prevM && ls == prevT {
-                let r = SettingsIndexHub.shared.sync?
-                    .applyLimits(prevM: prevM, prevT: prevT, nextM: prevM, nextT: prevT) ?? .NO_CHANGE
+                let r = StartResult.NO_CHANGE
                 AppServices.shared.showToast(
                     SettingsDiagnostics.applyLimitToast(result: r, wasRunning: wasRunning, offline: false))
                 return
@@ -364,12 +347,11 @@ struct OfflineIndexCard: View {
                 s.shadowLimitJdb = lj
                 s.shadowLimitSht = ls
             }
-            let r = SettingsIndexHub.shared.sync?
-                .applyLimits(prevM: prevM, prevT: prevT, nextM: lj, nextT: ls) ?? .NO_CHANGE
-            let offline = Db.offlineJdb || Db.offlineSht
+            let r = StartResult.NO_CHANGE
+            let offline = false
             AppServices.shared.showToast(
                 SettingsDiagnostics.applyLimitToast(result: r, wasRunning: wasRunning, offline: offline))
-            SettingsIndexHub.shared.sync?.refreshStats()
+            // T07：同步协调器已移除
         }
     }
 

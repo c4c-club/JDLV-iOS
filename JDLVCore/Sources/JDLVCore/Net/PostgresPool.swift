@@ -463,9 +463,8 @@ public final class MySQLPool {
         guard let s = settingsProvider?() else {
             throw DbError(kind: .semantic, message: "数据源未配置")
         }
-        // 无网前置：不建连，快速失败
+        // 无网前置：不建连，快速失败（T07：不再写离线软标记）
         if !(hasNetwork?() ?? true) {
-            OfflineGate.mark(which, ttlMs: 30_000)
             throw NoNetworkError("无网络连接")
         }
         let ts = timeoutSec ?? s.queryTimeout
@@ -484,7 +483,6 @@ public final class MySQLPool {
                 slot = try await borrow(which, s)
                 let rows = try await execQuery(slot!, sql, params, timeoutSec: ts)
                 recycle(which, slot!)
-                OfflineGate.clear(which)
                 sem.release()
                 return rows
             } catch {
@@ -510,7 +508,6 @@ public final class MySQLPool {
                 }
                 let connLevel = ErrText.isConn(normalized)
                 if !connLevel || attempt >= 2 {
-                    if connLevel { OfflineGate.mark(which, ttlMs: 60_000) }
                     throw error
                 }
                 // 连接级异常重试 1 次（共 2 次尝试）
@@ -603,7 +600,7 @@ public final class MySQLPool {
         }
     }
 
-    /// 探活：一次性短连接（不进池不占信号量）、SELECT 1、2s 超时；成功清该库离线标记
+    /// 探活：一次性短连接（不进池不占信号量）、SELECT 1、2s 超时
     public func ping(_ which: String) async -> Bool {
         guard hasNetwork?() ?? true else { return false }
         guard let s = settingsProvider?() else { return false }
@@ -615,7 +612,6 @@ public final class MySQLPool {
         }
         do {
             _ = try await MySQLPool.raceQuery(conn, "SELECT 1", timeoutSec: 2)
-            OfflineGate.clear(which)
             _ = try? await awaitFuture(conn.close() as EventLoopFuture<Void>)   // 正常路径立即关
             return true
         } catch {
@@ -636,7 +632,7 @@ public final class MySQLPool {
     }
 
     /// 按【显式 settings】探活指定库：一次性短连接（不进池不占信号量）、
-    /// SELECT VERSION() 取真实版本、2s 超时；成功时清该库离线标记。
+    /// SELECT VERSION() 取真实版本、2s 超时。
     /// 与 ping(which:)（全局 provider）并存：设置页「测试连接」传草稿，运行链路不受影响。
     public func ping(
         which: String, settings: MySQLPoolSettings
@@ -652,7 +648,6 @@ public final class MySQLPool {
         }
         do {
             let rows = try await MySQLPool.raceQuery(conn, "SELECT VERSION()", timeoutSec: 2)
-            OfflineGate.clear(which)
             let version = rows.first?.s("version") ?? rows.first?.s("VERSION()") ?? ""
             _ = try? await awaitFuture(conn.close() as EventLoopFuture<Void>)   // 正常路径立即关
             return .success(PingInfo(version: version.isEmpty ? nil : version))
@@ -664,7 +659,7 @@ public final class MySQLPool {
         }
     }
 
-    /// 全部连接作废（数据源/代理/超时变更）：gen++ + 空闲清空 + 清全部离线标记
+    /// 全部连接作废（数据源/代理/超时变更）：gen++ + 空闲清空
     public func resetAll() {
         lock.lock()
         gen += 1
@@ -677,7 +672,6 @@ public final class MySQLPool {
                 Task { await closeConn(slot) }
             }
         }
-        OfflineGate.clear()
     }
 
     // MARK: - PostgreSQL 值转换（对齐 DbPool.norm）

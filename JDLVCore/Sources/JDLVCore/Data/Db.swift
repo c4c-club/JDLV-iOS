@@ -2,8 +2,8 @@ import Foundation
 import PostgresNIO
 
 // Db 门面（对齐 Android data/Db.kt）：连接与执行在 MySQLPool；本层保留
-// init/query/scalar/check/reset/tables/tableOf/cols/offline 标记形状。
-// 异常向上抛（不吞），由调用方（Q 各函数）决定探活/兜底。
+// init/query/scalar/check/reset/tables/tableOf/cols 形状（T07 已移除 offline 标记）。
+// 异常向上抛（不吞），由 Q 各函数直接上抛真实错误。
 
 public enum Db {
     // MARK: 配置
@@ -21,20 +21,6 @@ public enum Db {
     public static func reset() {
         MySQLPool.shared.resetAll()
         invalidateSchema()
-    }
-
-    // MARK: 离线标记（读透传）
-
-    public static var offlineJdb: Bool { OfflineGate.isOffline("jdb") }
-    public static var offlineSht: Bool { OfflineGate.isOffline("sht") }
-    public static var offlineAll: Bool { OfflineGate.allOffline }
-
-    public static func markOffline(_ which: String, ms: Int64 = 60_000) {
-        OfflineGate.mark(which, ttlMs: ms)
-    }
-
-    public static func clearOffline(_ which: String? = nil) {
-        OfflineGate.clear(which)
     }
 
     // MARK: 查询

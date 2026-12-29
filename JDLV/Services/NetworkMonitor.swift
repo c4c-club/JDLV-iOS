@@ -67,7 +67,6 @@ final class NetworkMonitor: ObservableObject {
         }
         if isOnline {
             // 恢复：清 Core 离线标记 → 横幅复位 + 恢复横幅 6s 自消 + bumpNet
-            Db.clearOffline()
             AppServices.shared.syncOfflineFlags(networkOnline: true)
             store.bumpNet()
         } else {

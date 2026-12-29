@@ -249,82 +249,14 @@ public enum Q {
 
     public static func home(per: Int = 24) async throws -> [String: Any] {
         let eff = (12...36).contains(per) ? per : 24
-        let note = "本地缓存 · 可能过期"
-
-        func localFallback(mark: Bool) async throws -> [String: Any] {
-            if mark { Db.markOffline("jdb") }
-            // 本地兜底走 IdxDb 键索引（★ S12-P4 列表页不写 shadow.db；R4 P8 落地）
-            let r = await localHomeSeg("release_date", eff)
-            let h = await localHomeSeg("want", eff)
-            let t = await localHomeSeg("score", eff)
-            if r.isEmpty && h.isEmpty && t.isEmpty {
-                // ★ S11-P0: 影子库空 ≠ 远程不可达 —— 文案必须说真话 (铁律 22)
-                throw QRuntimeError("首页三个分段查询均失败, 且本地索引为空 (下拉重试)")
-            }
-            return ["recent": r, "hot": h, "top": t, "derived": note]
-        }
-
-        // 分库判定只看 Db.offlineJdb（★ S11-P0 铁律 25：offlineAll 会被 sht 抖动误伤）
-        if Db.offlineJdb {
-            // 离线：先探活 → 通则清标记重试远程一次；仍失败 → 本地兜底
-            if await Db.check("jdb") {
-                Db.clearOffline("jdb")
-                do {
-                    if let r = try await homeRemote(eff) {
-                        // TODO(P5): Indexer.upsertMoviesAsync(r 三段)
-                        return r
-                    }
-                } catch { /* 仍失败 → 本地兜底 */ }
-                return try await localFallback(mark: false)
-            }
-            return try await localFallback(mark: false)
-        }
-
         do {
-            if let r = try await homeRemote(eff) {
-                // TODO(P5): Indexer.upsertMoviesAsync(r 三段)
-                return r
-            }
+            if let r = try await homeRemote(eff) { return r }
         } catch {
             perfMark("db.err", String(ErrText.of(error).prefix(80)))
-            if await Db.check("jdb") {
-                Db.clearOffline("jdb")
-                throw error   // 通 → rethrow（UI 错误态+重试，不静默退影子）
-            }
-            Db.markOffline("jdb")
-            return try await localFallback(mark: true)
+            throw error   // 直接把真实错误抛给上层（UI 错误态+重试，不静默退本地）
         }
-        // null（三段全空且无异常 = 空库）→ 本地兜底
-        return try await localFallback(mark: false)
-    }
-
-    // MARK: - R4 P8：本地首页兜底数据源（App 壳层注入；Core 不反向依赖 App）
-
-    private static let localIdxLock = NSLock()
-    private static var _localIdxProvider: (() async -> IdxDb?)?
-
-    /// 注入本地索引库提供器（AppBootstrap.injectRuntime 里接 SettingsIndexHub）。
-    /// 返回 nil = 无索引 → 调用方收到「本地索引为空」明确错误（绝不假装有缓存）。
-    public static func setLocalIdxProvider(_ p: (() async -> IdxDb?)?) {
-        localIdxLock.lock()
-        _localIdxProvider = p
-        localIdxLock.unlock()
-    }
-
-    private static func localIdx() async -> IdxDb? {
-        localIdxLock.lock()
-        defer { localIdxLock.unlock() }
-        let p = _localIdxProvider
-        localIdxLock.unlock()
-        return await p?()
-    }
-
-    /// Android localFallback 的 IdxDb 三段读取对位（R4 P8 落地，V41）。
-    /// key ∈ release_date / want / score（idx_movies 列；本地无排名表 → rank 走 score 近似）。
-    /// 无 provider / 读失败 → 返回 []（localFallback 汇总后抛「本地索引为空」明确错误）。
-    private static func localHomeSeg(_ key: String, _ eff: Int) async -> [Row] {
-        guard let idx = await localIdx() else { return [] }
-        return (try? idx.moviesBy(sort: key, asc: false, limit: eff, offset: 0)) ?? []
+        // 三段全空且无异常 = 空库 → 空分段
+        return ["recent": [Row](), "hot": [Row](), "top": [Row]()]
     }
 
     /// homeRemote〔私有〕：三段并行；每段异常被收集不吞（★ S14-P3 B13）。
@@ -553,30 +485,12 @@ public enum Q {
         f: Filters, page: Int, per: Int, sort: String,
         asc: Bool = false, anchor: [String]? = nil
     ) async throws -> [String: Any] {
-        if Db.offlineJdb {
-            guard let r = await browseLocal(
-                f: f, page: page, per: per, sort: sort, asc: asc,
-                note: "离线 · 本地索引结果") else {
-                throw QRuntimeError("离线且本地索引为空")
-            }
-            return r
-        }
         do {
             return try await browseRemote(
                 f: f, page: page, per: per, sort: sort, asc: asc, anchor: anchor)
         } catch {
             perfMark("db.err", String(ErrText.of(error).prefix(80)))
-            if await Db.check("jdb") {
-                Db.clearOffline("jdb")
-                throw error
-            }
-            Db.markOffline("jdb")
-            guard let r = await browseLocal(
-                f: f, page: page, per: per, sort: sort, asc: asc,
-                note: "本地缓存 · 可能过期") else {
-                throw error
-            }
-            return r
+            throw error   // 抛出真实错误，不退化本地索引
         }
     }
 
@@ -735,29 +649,6 @@ public enum Q {
         ]
     }
 
-    /// ★ S16-01: 离线筛选统一入口 —— 能力声明 + fail-closed DSL（browseLocal/browseCount 共用）。
-    /// TODO(P5): tag 名解析失败 / shadowTagIndex 未开启 → fail-closed " WHERE 1=0" + reason；
-    /// 否则 LocalFilterSql.build(f, tagIds, singleIds, IdxDb.localCaps(), DateRange.monthRange)。
-    static func localFilterQuery(_ f: Filters) -> (empty: Bool, reason: String, whereSql: String) {
-        (true, "本地索引未接入 (P5)", " WHERE 1=0")
-    }
-
-    /// browseLocal〔私有〕：IdxDb 键索引（★ S12-P0/P1 ShadowFts 已停用）。
-    /// 整库空 → nil；lq.empty → total=0 空态；正常 → 本地真值 total，anchor nil。
-    /// 本地 OFFSET 无 5000 钳制（由 IdxDb 内部决定）。
-    static func browseLocal(
-        f: Filters, page: Int, per: Int, sort: String,
-        asc: Bool, note: String = "离线 · 本地索引结果"
-    ) async -> [String: Any]? {
-        // TODO(P5): IdxDb 接线 —— Android: countOfExact("idx_movies")==0 → nil；
-        // lq = localFilterQuery(f)；lq.empty → ["total": 0, "items": [], "page": page,
-        // "anchor": null, "approx": true, "served": "local", "derived": lq.reason]；
-        // 否则 IdxDb.browseMovies(lq, sort, asc, per, (page-1)*per) + IdxDb.countMovies(lq)，
-        // derived = items 空且 total==0 时 "本地索引中没有符合条件的影片" 否则 note。
-        // 当前本地索引未接入（P5）→ 整库为空 → 与 Android 空索引行为一致：nil。
-        return nil
-    }
-
     // MARK: - B.14 browseCount〔公开〕（jdb）
     // ★ S2: 异步计数。仅走索引形态: 无筛选(估算) / year / maker / 字头前缀。
     // ★ S16-01: 离线走本地同口径 COUNT（与列表同一 LocalQuery），不再误报 -1。
@@ -765,12 +656,6 @@ public enum Q {
     // 无筛选 → admin.tablerows；其它 → jdb.count.filtered。异常 → -1。
 
     public static func browseCount(f: Filters, sort: String) async -> Int64 {
-        if Db.offlineJdb {
-            // TODO(P5): IdxDb —— countOfExact("idx_movies")==0 → 0；
-            // lq = localFilterQuery(f)；lq.empty → 0；否则 IdxDb.countMovies(lq)。
-            // 当前本地索引未接入 → 空库 → 0（与 Android 空索引分支一致）。
-            return 0
-        }
         do {
             let (whereStr, params, derivedWindow) = await whereOf(f)
             if whereStr == " WHERE 1=0" { return 0 }
@@ -804,28 +689,12 @@ public enum Q {
     // 无分页、无 COUNT（详情单行）。
 
     public static func movie(mid: String) async throws -> [String: Any]? {
-        if !Db.offlineJdb {
-            do {
-                if let m = try await movieRemote(mid) {
-                    // TODO(P5): Indexer.upsertMovieDetailAsync(m, tags, actors, magnets)
-                    return m
-                }
-                // 0 行（已删除/迁移）→ 本地索引直接返回（★ S16-15，不再直接 null）
-                return await movieLocal(mid, note: "本地索引 · 远程无此影片")
-            } catch {
-                perfMark("db.err", String(ErrText.of(error).prefix(80)))
-                if await Db.check("jdb") {
-                    Db.clearOffline("jdb")
-                    throw error
-                }
-                Db.markOffline("jdb")
-                guard let m = await movieLocal(mid, note: "本地缓存 · 可能过期") else {
-                    throw error   // ★ S15-16
-                }
-                return m
-            }
+        do {
+            return try await movieRemote(mid)
+        } catch {
+            perfMark("db.err", String(ErrText.of(error).prefix(80)))
+            throw error   // 直接把真实错误抛给上层（SemanticUnavailableError 原样上抛）
         }
-        return await movieLocal(mid, note: "离线 · 仅索引信息 (磁力/剧照需联网)")
     }
 
     /// movieRemote〔私有〕。
@@ -873,15 +742,6 @@ public enum Q {
         return m
     }
 
-    /// movieLocal〔私有〕：ShadowDb 打开过的全字段详情优先 → IdxDb 最小详情 → nil。
-    static func movieLocal(_ mid: String, note: String) async -> [String: Any]? {
-        // TODO(P5): ShadowDb.movieById(mid)（补 derived=note，若原 derived 空）→
-        // IdxDb.movieById 最小详情 + tags(tag_id + tagNameOf(id) ?: "") +
-        // actors(actor_id/actor_name/name) + magnets/previews = [] + derived = note。
-        // 当前本地索引未接入（P5）→ 都没有 → nil。
-        return nil
-    }
-
     // MARK: - B.17 movieByNumber〔公开〕（jdb）
     // ★ P6.4: 番号直达 (资讯正文番号可点) —— idx_movies_number 精确。
     // 模板 id：jdb.movie.bynumber(idx)。
@@ -901,14 +761,6 @@ public enum Q {
     public static func actors(
         sort: String, q: String, page: Int, per: Int, gender: String
     ) async throws -> [String: Any] {
-        if Db.offlineJdb {
-            guard let r = await actorsLocal(
-                sort: sort, q: q, page: page, per: per, gender: gender,
-                note: "离线 · 本地索引结果 (可能过期)") else {
-                throw QRuntimeError("离线且本地女优索引为空")
-            }
-            return r
-        }
         do {
             // 在线列清单
             let base = ["id", "name", "avatar_url", "videos_count"]
@@ -966,17 +818,7 @@ public enum Q {
             return ["total": Int64(-1), "page": page, "items": rows, "approx": true]
         } catch {
             perfMark("db.err", String(ErrText.of(error).prefix(80)))
-            if await Db.check("jdb") {
-                Db.clearOffline("jdb")
-                throw error
-            }
-            Db.markOffline("jdb")
-            guard let r = await actorsLocal(
-                sort: sort, q: q, page: page, per: per, gender: gender,
-                note: "本地索引 · 可能过期") else {
-                throw error
-            }
-            return r
+            throw error   // 直接把真实错误抛给上层
         }
     }
 
@@ -1009,27 +851,11 @@ public enum Q {
         return first.trimmingCharacters(in: .whitespaces)
     }
 
-    /// actorsLocal〔私有〕：IdxDb 本地女优索引。
-    static func actorsLocal(
-        sort: String, q: String, page: Int, per: Int, gender: String, note: String
-    ) async -> [String: Any]? {
-        // TODO(P5): IdxDb —— countActors()==0 → nil；
-        // total = IdxDb.countActorsFiltered(q, gender)（本地真值）；
-        // items = IdxDb.actors(q, gender, sort, page, per)；
-        // 返回 ["total": total, "page": page, "items": items, "approx": true, "derived": note]。
-        // 当前本地索引未接入（P5）→ nil。
-        return nil
-    }
-
     // MARK: - B.19 actorsCount〔公开〕（jdb）
     // ★ S2: 女优异步计数 (失败 -1); ★ S13-P4: 离线走本地索引真值。
     // 模板 id：jdb.actors.count(count kind，异步合法)。
 
     public static func actorsCount(q: String, gender: String) async -> Int64 {
-        if Db.offlineJdb {
-            // TODO(P5): IdxDb.countActorsFiltered(q, gender)
-            return 0   // 当前本地索引未接入 → 空库 → 0
-        }
         do {
             let have = await Db.cols("jdb", "actors")
             // 注意与 actors 的 eff 兜底不同：无 gender/merged_into 时这些筛选被静默省略
@@ -1073,11 +899,6 @@ public enum Q {
         sort: String = "release_date", asc: Bool = false,
         tagId: String = ""
     ) async throws -> [String: Any]? {
-        if Db.offlineJdb {
-            return await actorLocal(
-                aid: aid, page: page, per: per, sort: sort, asc: asc, tagId: tagId,
-                note: "离线 · 本地索引结果 (可能过期)")
-        }
         do {
             let rows = try await Db.query("jdb", "SELECT * FROM actors WHERE id = ?", strs([aid]))
             if rows.isEmpty { return nil }
@@ -1119,27 +940,8 @@ public enum Q {
             return ["actor": jrow(a), "total": count, "items": items, "page": page]
         } catch {
             perfMark("db.err", String(ErrText.of(error).prefix(80)))
-            if await Db.check("jdb") {
-                Db.clearOffline("jdb")
-                throw error
-            }
-            Db.markOffline("jdb")
-            return await actorLocal(
-                aid: aid, page: page, per: per, sort: sort, asc: asc, tagId: tagId,
-                note: "本地索引 · 可能过期")
+            throw error   // 直接把真实错误抛给上层
         }
-    }
-
-    /// actorLocal〔私有〕：IdxDb.actorById；主号行缺失退回合并号行（★ S16-14）。
-    static func actorLocal(
-        aid: String, page: Int, per: Int, sort: String, asc: Bool, tagId: String, note: String
-    ) async -> [String: Any]? {
-        // TODO(P5): IdxDb —— actorById(aid)；mainId = merged_into 非空 ? merged_into : aid；
-        // 主号行缺失退回合并号行；count = IdxDb.actorMovieCount(mainId, tagId)；
-        // items = IdxDb.actorMovies(mainId, page, per, sort, asc, tagId)；
-        // actor 行补 derived=note；返回 ["actor": a, "total": count, "items": items,
-        // "page": page, "derived": note]。当前未接入（P5）→ nil。
-        return nil
     }
 
     // MARK: - B.21 actorTags〔公开〕（jdb）
@@ -1147,10 +949,6 @@ public enum Q {
     // 参数序 (mainId, limit, offset)；失败 → 空列表（UI 隐藏"标签"入口）。
 
     public static func actorTags(aid: String, offset: Int = 0, limit: Int = 60) async -> [Row] {
-        if Db.offlineJdb {
-            // TODO(P5): IdxDb.actorTags(mainId, offset, limit)，每行 name 置 tagNameOf(id) ?? "#\(id)"
-            return []
-        }
         do {
             let first = try await Db.query("jdb", "SELECT * FROM actors WHERE id = ?", strs([aid]))
             let merged = first.first?.s("merged_into") ?? ""
@@ -1169,10 +967,6 @@ public enum Q {
     // 模板 id：jdb.actor.main；计数 → jdb.actor.tags.count(idx)。
 
     public static func actorTagCount(aid: String) async -> Int64 {
-        if Db.offlineJdb {
-            // TODO(P5): IdxDb.actorTagCount(mainId)（merged_into 同样先解析）
-            return 0
-        }
         do {
             let first = try await Db.query("jdb", "SELECT * FROM actors WHERE id = ?", strs([aid]))
             let merged = first.first?.s("merged_into") ?? ""
@@ -1291,26 +1085,12 @@ public enum Q {
     // 无分页、无 COUNT。
 
     public static func shtThread(tid: String) async throws -> [String: Any]? {
-        if !Db.offlineSht {
-            do {
-                guard let t = try await shtThreadRemote(tid) else { return nil }
-                // TODO(P5): Indexer.upsertThreadDetailAsync(t, magnets)
-                return t
-            } catch {
-                perfMark("sht.err", String(ErrText.of(error).prefix(80)))
-                if await Db.check("sht") {
-                    Db.clearOffline("sht")
-                    throw error
-                }
-                Db.markOffline("sht")
-                guard let t = await shtThreadLocal(tid, note: "本地缓存 · 可能过期") else {
-                    throw error
-                }
-                return t
-            }
+        do {
+            return try await shtThreadRemote(tid)
+        } catch {
+            perfMark("sht.err", String(ErrText.of(error).prefix(80)))
+            throw error   // 直接抛真实错误；非法 tid 返回 nil（不查库）
         }
-        // 正文 blocks/图片不入影子库，离线为空——标题+磁力可用
-        return await shtThreadLocal(tid, note: "")
     }
 
     /// shtThreadRemote〔私有〕：$tt/$tm/$te/$ti/$tv 为 Db.tableOf 结果插值。
@@ -1371,13 +1151,6 @@ public enum Q {
         }
         t["words"] = jl(t, "article_words")
         return t
-    }
-
-    /// ShadowDb.threadById 对位（P5 接线；shtThread 离线只走影子库）。
-    private static func shtThreadLocal(_ tid: String, note: String) async -> [String: Any]? {
-        // TODO(P5): ShadowDb.threadById(tid)（错误路径补 derived="本地缓存 · 可能过期"）。
-        // 当前未接入（P5）→ nil。
-        return nil
     }
 
     // MARK: - B.29 shtExport〔公开〕（sht，流式）
@@ -1744,48 +1517,16 @@ extension Q {
     public static func search(
         q: String, scope: String, page: Int, per: Int, mode: String = "fuzzy"
     ) async throws -> [String: Any] {
-        if Db.offlineJdb {
-            guard let r = await localSearch(
-                q: q, scope: scope, page: page, per: per,
-                note: "离线 · 本地索引结果") else {
-                throw QRuntimeError("本地索引为空，请先在设置→离线索引预热")
-            }
-            return r
-        }
         do {
             let p = try await JdbSearch.search(q: q, scope: scope, page: page, per: per, mode: mode)
-            // TODO(P5): Indexer.upsertMoviesAsync(p.items)
             return [
                 "total": Int64(-1), "items": p.items, "page": page,
                 "approx": p.approx, "derived": p.derived ?? "", "served": "remote",
             ]
         } catch {
             perfMark("db.err", String(ErrText.of(error).prefix(80)))
-            if await Db.check("jdb") {
-                Db.clearOffline("jdb")
-                throw error
-            }
-            Db.markOffline("jdb")
-            guard let r = await localSearch(
-                q: q, scope: scope, page: page, per: per,
-                note: "本地缓存 · 可能过期") else {
-                throw error
-            }
-            return r
+            throw error   // 直接把真实错误抛给上层
         }
-    }
-
-    /// localSearch〔私有〕：走 IdxDb（★ S12-P0/P1 ShadowFts 已停用）。
-    /// 整库为空才算不可用（★ S16-02：0 命中返回合法空态）；
-    /// 本地 0 命中 → total=0；有命中但计数未做 → total=-1。
-    static func localSearch(
-        q: String, scope: String, page: Int, per: Int, note: String
-    ) async -> [String: Any]? {
-        // TODO(P5): IdxDb 接线 —— countOfExact("idx_movies")==0 && countOfExact("idx_threads")==0
-        // → nil；否则 IdxDb.searchMovies... 返回 ["total": items.isEmpty ? 0 : -1, "items": items,
-        // "page": page, "approx": true, "derived": note, "served": "local"]。
-        // 当前本地索引未接入（P5）→ 整库为空 → nil。
-        return nil
     }
 
     // MARK: B.10 searchCount〔公开〕（jdb，委托）
@@ -1828,14 +1569,6 @@ extension Q {
         mode: String = "exact", sort: String = "date",
         cand: Int = 3000, threshold: Float = 0.10
     ) async throws -> [String: Any] {
-        if Db.offlineSht {
-            guard let r = await shtLocal(
-                main: main, cat: cat, type: type, q: q, hasMagnet: hasMagnet,
-                page: page, per: per, note: "离线 · 本地最近数据") else {
-                throw QRuntimeError("离线且本地索引为空")
-            }
-            return r
-        }
         do {
             return try await shtBrowseRemote(
                 main: main, cat: cat, type: type, q: q, hasMagnet: hasMagnet,
@@ -1845,17 +1578,7 @@ extension Q {
             // ★ S4: 模型未导入/推理不可用 = 明确业务态，与网络失败区分，不降级不兜底
             if error is SemanticUnavailableError { throw error }
             perfMark("sht.err", String(ErrText.of(error).prefix(80)))
-            if await Db.check("sht") {
-                Db.clearOffline("sht")
-                throw error
-            }
-            Db.markOffline("sht")
-            guard let r = await shtLocal(
-                main: main, cat: cat, type: type, q: q, hasMagnet: hasMagnet,
-                page: page, per: per, note: "本地缓存 · 可能过期") else {
-                throw error
-            }
-            return r
+            throw error   // 直接把真实错误抛给上层
         }
     }
 
@@ -1888,18 +1611,6 @@ extension Q {
             "total": Int64(-1), "items": p.items, "page": page,
             "covers": p.covers, "approx": true, "derived": p.derived ?? "",
         ]
-    }
-
-    /// shtLocal〔私有〕：ShtSearch.searchLocal 兜底。
-    static func shtLocal(
-        main: String, cat: String, type: String, q: String, hasMagnet: Bool,
-        page: Int, per: Int, note: String
-    ) async -> [String: Any]? {
-        // TODO(P5): items = ShtSearch.searchLocal(q, page, per, main, cat, type, hasMagnet)；
-        // items 空 → nil；covers = ShtSearch.fetchCovers(tids)；
-        // 返回 ["total": -1, "items": items, "page": page, "covers": covers,
-        // "approx": true, "derived": note]。当前本地索引未接入（P5）→ nil。
-        return nil
     }
 
     // MARK: B.27 shtBrowseCount〔公开〕（sht，委托）

@@ -77,8 +77,7 @@ enum AppBootstrap {
             hasNetwork: { AppBootstrap.network.online })
         CdnRewrite.settingsProvider = { snapshotBox.cdnSettings }
         CdnRewrite.applyHostOnly()
-        // R4 P8：本地首页兜底接 SettingsIndexHub 的 IdxDb（懒建；仅离线路径触达）
-        Q.setLocalIdxProvider { await SettingsIndexHub.shared.sync?.idx }
+        // T07：本机影子库/索引已移除，不再注入本地首页兜底数据源
     }
 
     // MARK: AppSettings → MySQLPoolSettings（① 纯映射）

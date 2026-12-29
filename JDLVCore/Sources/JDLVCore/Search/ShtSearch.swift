@@ -18,9 +18,7 @@ import Foundation
 //
 // 外部依赖契约（引用其他文件/后续阶段提供的符号, 本文件不定义实现）:
 //  - Db.query / Db.scalar / Db.tableOf —— Data/Db.swift（async / async throws）
-//  - IdxDb 检索路复用 JdbSearch.idx 注入（同一个 IdxDb 实例, 见 IdxSearchable 协议;
-//    本文件不 import/store 任何具体 IdxDb）; nil → 空结果（调用方落远程）。
-//  - ShadowDb（P5 影子库）→ ShtShadowLike 注入 ShtSearch.shadow; nil → 跳过影子路。
+//  - T07：本机影子库/本地索引已移除，检索只走 PG 远程查询。
 //  - 语义模式（Q.shtBrowse mode=semantic）不在本文件 —— Android ShtSearch.list 的
 //    mode 形参本身未被使用（精确/语义由 Q 层处理）, 本移植保留参数占位。
 //
@@ -29,13 +27,6 @@ import Foundation
 //       async throws -> ShtSearch.Page
 //   ShtSearch.count(tt:main:cat:type:q:hasMagnet:sort:) async -> Int64（内部 catch → -1）
 //   ShtSearch.isTid(q:) / words(q:) / orderColOf(sort:)（同步）; fetchCovers(tids:)（async throws）
-
-/// 影子库帖子直达注入协议 —— 对齐 Android core/cache/ShadowDb.threadById(tid): JRow?（§12）。
-/// ShadowDb 在 P5 落地; 之前注入 nil, searchLocal 的 tid 直达只查 IdxDb 路。
-public protocol ShtShadowLike {
-    /// 影子库单帖直达（全字段行; 未命中 nil）
-    func threadById(tid: String) throws -> Row?
-}
 
 public enum ShtSearch {
 
@@ -46,9 +37,6 @@ public enum ShtSearch {
 
     /// updated 排序派生窗口（"最近 2 万帖"）
     private static let LIST_DERIVED = 20000
-
-    /// 影子库注入点（P5 ShadowDb; App 层启动时赋值一次; nil = 无影子库）
-    public static var shadow: ShtShadowLike?
 
     // MARK: - 结果页
 
@@ -244,59 +232,6 @@ public enum ShtSearch {
             m[r.isNull("tid") ? "" : r.s("tid")] = r.isNull("url") ? "" : r.s("url")
         }
         return m
-    }
-
-    // MARK: - 本地索引检索（§2.5 逐字）
-
-    /// 本地索引检索 (★ S12-P0: 改走 IdxDb —— ShadowFts 已停用, 影子库不再有 FTS 行;
-    /// 离线/远程失败兜底; board/board_name/type/磁力过滤在 SQL 内完成)。
-    /// tid 直达: ShadowDb 优先, 未命中回退 IdxDb（★ S13-P5）, 再未命中空列表。
-    public static func searchLocal(
-        q: String, page: Int, per: Int,
-        main: String = "", cat: String = "", type: String = "", hasMagnet: Bool = false
-    ) async throws -> [Row] {
-        let offset = (page - 1) * per
-        let qs = q.trimmingCharacters(in: .whitespacesAndNewlines)
-        let idxDb = JdbSearch.idx
-        var items: [Row]
-        if !qs.isEmpty && isTid(q: qs) {
-            if let sh = shadow, let hit = try sh.threadById(tid: qs) {
-                items = [hit]
-            } else if let ix = idxDb, let hit = try ix.threadById(tid: qs) {
-                items = [hit]
-            } else {
-                items = []
-            }
-        } else if !qs.isEmpty {
-            guard let ix = idxDb else { return [] }   // 未注入 = 无本地索引（调用方落远程）
-            items = try ix.searchThreads(
-                q: qs, board: main, boardName: cat, type: type,
-                hasMagnet: hasMagnet, limit: per, offset: offset)
-        } else {
-            guard let ix = idxDb else { return [] }
-            items = try ix.threadsBy(sort: "post_date", asc: false, limit: per, offset: offset)
-        }
-        // tid 直达分支仍是影子全字段行 → 内存补过滤 (其余分支 SQL 已过滤)
-        var out = items
-        if !qs.isEmpty && isTid(q: qs) {
-            if hasMagnet {
-                // 字符串字典序比较（Android: (v ?: "0") > "0"; 不要顺手改成整数比较）
-                out = out.filter { r in
-                    (r.isNull("magnet_count") ? "0" : r.s("magnet_count")) > "0"
-                }
-            }
-            if !main.isEmpty {
-                // 内存版无 IS NULL 限定, 与 SQL 分支不完全等价 —— 原样保留
-                out = out.filter { $0.s("board") == main || $0.s("cat_name") == main }
-            }
-            if !cat.isEmpty {
-                out = out.filter { $0.s("board_name") == cat }
-            }
-            if !type.isEmpty {
-                out = out.filter { $0.s("type") == type }
-            }
-        }
-        return out
     }
 
     // MARK: - 异步计数（§2.6 逐字; 与 list 口径一致, A/B 双口径）

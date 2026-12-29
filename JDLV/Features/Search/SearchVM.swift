@@ -407,36 +407,9 @@ final class SearchVM: ObservableObject {
             if fromRefresh { refreshing = true }
         }
 
-        // 2. 本地索引优先（!forceRemote && localReady && scope ∈ LOCAL_SCOPES）
-        if !forceRemote && JdbSearch.localReady() && JdbSearch.LOCAL_SCOPES.contains(s) {
-            do {
-                let lp = try await JdbSearch.searchLocalIdx(q: q, scope: s, page: p, per: effPer)
-                guard rid == reqId else { return }
-                if !lp.items.isEmpty {
-                    lastSource = "local"
-                    let r = SearchPageResult(items: lp.items, derived: lp.derived ?? "", served: "local")
-                    cache.put(r, key: base + ":L")
-                    applyResult(lp.items, page: p, derived: lp.derived ?? "", served: "local")
-                    lastAutoFailAt = 0            // 成功解除退避
-                    computeLocalIdxTotal()
-                    fetchCount(q: q, scope: s, preferLocal: true)
-                    return
-                }
-                // 本地 0 命中：离线 → 直接空结果 return；在线 → 落远程（S12-P6）
-                if !isOnline() {
-                    lastSource = "local"
-                    applyResult([], page: p, derived: lp.derived ?? "", served: "local")
-                    lastAutoFailAt = 0
-                    return
-                }
-                offlineNote = SearchCopy.localMissNote
-            } catch {
-                guard rid == reqId else { return }
-                // 本地异常 → 落远程
-            }
-        }
+        // T07：本地索引优先分支已移除，搜索只走远程 Q.search。
 
-        // 3. 远程路径：页缓存 TTL 10 分钟（force → TTL=0 必实查）→ Q.search → fetchCount
+        // 2. 远程路径：页缓存 TTL 10 分钟（force → TTL=0 必实查）→ Q.search → fetchCount
         let cacheTtl = force ? 0 : 10
         if cacheTtl > 0, let c: SearchPageResult = cache.get(SearchPageResult.self, key: base, ttlMinutes: cacheTtl) {
             lastSource = "remote"
@@ -502,12 +475,7 @@ final class SearchVM: ObservableObject {
         }
         Task { [weak self] in
             guard let self else { return }
-            let v: Int64
-            if preferLocal {
-                v = await JdbSearch.countLocalIdx(q: q, scope: scope)
-            } else {
-                v = await self.data.searchCount(q: q, scope: scope)
-            }
+            let v: Int64 = await self.data.searchCount(q: q, scope: scope)
             if v >= 0 { self.cache.put(v, key: key) }   // -1（未知）不落缓存
             self.applyCount(v, rid: rid, cs: cs)
         }
@@ -534,24 +502,17 @@ final class SearchVM: ObservableObject {
         let effPer = per
 
         do {
-            if lastSource == "local" {
-                let lp = try await JdbSearch.searchLocalIdx(q: q, scope: s, page: next, per: effPer)
-                guard rid == reqId else { return }
-                let r = SearchPageResult(items: lp.items, derived: lp.derived ?? "", served: "local")
-                cache.put(r, key: Self.pageKey(q, s, m, next, effPer, local: true))
-                appendPage(r.items, nextPage: next, derived: r.derived)
+            // T07：本地索引翻页分支已移除，只走远程 data.search。
+            let key = Self.pageKey(q, s, m, next, effPer, local: false)
+            let rp: SearchPageResult
+            if let c: SearchPageResult = cache.get(SearchPageResult.self, key: key, ttlMinutes: 10) {
+                rp = c
             } else {
-                let key = Self.pageKey(q, s, m, next, effPer, local: false)
-                let rp: SearchPageResult
-                if let c: SearchPageResult = cache.get(SearchPageResult.self, key: key, ttlMinutes: 10) {
-                    rp = c
-                } else {
-                    rp = try await data.search(q: q, scope: s, page: next, per: effPer, mode: m)
-                    guard rid == reqId else { return }
-                    cache.put(rp, key: key)
-                }
-                appendPage(rp.items, nextPage: next, derived: rp.derived)
+                rp = try await data.search(q: q, scope: s, page: next, per: effPer, mode: m)
+                guard rid == reqId else { return }
+                cache.put(rp, key: key)
             }
+            appendPage(rp.items, nextPage: next, derived: rp.derived)
         } catch {
             // 静默：失败仅 loadingMore=false（A.6）
         }
@@ -640,12 +601,8 @@ final class SearchVM: ObservableObject {
     // MARK: 本地索引覆盖（footer「本地索引已含 …」后台 IO 计算，C5）
 
     private func computeLocalIdxTotal() {
-        guard localIdxTotal < 0 else { return }
-        Task { [weak self] in
-            guard let self else { return }
-            let n = (try? JdbSearch.idx?.countOf(table: "idx_movies")) ?? -1
-            self.localIdxTotal = n ?? -1
-        }
+        // T07：本地索引移除后 footer 不再计算本地覆盖数
+        localIdxTotal = -1
     }
 
     /// footer 本地来源标注（千分位；target<=0 = 不限，C5 逐字）
@@ -712,60 +669,6 @@ final class QSearchData: SearchData {
 
 #if DEBUG
 
-/// demo 本地索引适配（注入 JdbSearch.idx → 本地优先 / 0 命中回落远程全链路可演示）。
-/// localReady 恒 true（demo 库恒"就绪"）；女优数 < 1000 → actor 本地不就绪（与生产阈值语义一致）。
-/// 本地检索口径：number/letter → 番号前缀；title/all → 标题子串（tag/series 本地无列 → 落远程）。
-final class DemoIdxSearchable: IdxSearchable {
-    private let store = DemoStore.shared
-    private let lock = NSLock()
-    private var cachedMovies: [Row]?
-
-    /// DemoStore.browse 全量（132 部 < 200 上限，单页取完）
-    private func allMovies() -> [Row] {
-        lock.lock(); defer { lock.unlock() }
-        if let c = cachedMovies { return c }
-        let items = store.browse(f: Filters(), page: 1, per: 200, sort: "release_date", asc: false)["items"] as? [Row] ?? []
-        cachedMovies = items
-        return items
-    }
-
-    private func filter(_ q: String, scope: String) -> [Row] {
-        let ql = q.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        var rows = allMovies()
-        switch scope {
-        case "number", "letter":
-            rows = rows.filter { $0.s("number").lowercased().hasPrefix(ql) }
-        case "title":
-            rows = rows.filter { $0.s("title").contains(q.trimmingCharacters(in: .whitespacesAndNewlines)) }
-        default:   // all
-            let raw = q.trimmingCharacters(in: .whitespacesAndNewlines)
-            rows = rows.filter {
-                $0.s("number").lowercased().hasPrefix(ql) || $0.s("title").contains(raw)
-            }
-        }
-        rows.sort { ($0.s("release_date"), $0.s("id")) > ($1.s("release_date"), $1.s("id")) }
-        return rows
-    }
-
-    func localReady() -> Bool { true }
-    func countOf(table: String) throws -> Int64 { Int64(allMovies().count) }
-    func countActors() throws -> Int64 { Int64(DemoStore.actorCount) }   // 72 < 1000 → actor 本地不就绪
-    func searchMovies(q: String, scope: String, per: Int, offset: Int) throws -> [Row] {
-        let rows = filter(q, scope: scope)
-        guard offset >= 0, offset < rows.count else { return [] }
-        return Array(rows[offset..<min(offset + per, rows.count)])
-    }
-    func countMovies(q: String, scope: String) throws -> Int64 { Int64(filter(q, scope: scope).count) }
-    func searchActorMovies(q: String, page: Int, per: Int) throws -> [Row] { [] }
-    func countActorMovies(q: String) throws -> Int64 { 0 }
-    func searchMoviesByTag(tagId: String, limit: Int, offset: Int) throws -> [Row] { [] }
-    func countMoviesByTag(tagId: String) throws -> Int64 { 0 }
-    func threadById(tid: String) throws -> Row? { nil }
-    func searchThreads(q: String, board: String, boardName: String, type: String,
-                       hasMagnet: Bool, limit: Int, offset: Int) throws -> [Row] { [] }
-    func threadsBy(sort: String, asc: Bool, limit: Int, offset: Int) throws -> [Row] { [] }
-}
-
 /// demo SearchData：home → DemoStore.homeSections；search → 广口径内存过滤（远程语义）。
 /// 本地（DemoIdxSearchable）只搜 番号前缀/标题子串，标签/系列/女优/片商走"远程" →
 /// 查「企划」（标签）即触发「本地无结果，正在查远程…」回落链路。
@@ -775,11 +678,7 @@ final class DemoSearchData: SearchData {
     /// "远程"检索调用计数（测试/UI 测试断言本地优先路由用）
     private(set) var remoteSearchCalls = 0
 
-    init() {
-        idxLock.lock()
-        if JdbSearch.idx == nil { JdbSearch.idx = DemoIdxSearchable() }
-        idxLock.unlock()
-    }
+    init() {}
 
     func home(per: Int) async throws -> SearchHomeResult {
         let segs = store.homeSections(per: per)

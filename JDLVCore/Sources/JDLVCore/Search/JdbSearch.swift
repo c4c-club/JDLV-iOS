@@ -22,8 +22,7 @@ import Foundation
 //  - Db.query / Db.scalar               —— Data/Db.swift（async throws）
 //  - Q.movieCols(prefix: = "m") async   —— Data/Q.swift（B.1; 非 throws）
 //  - Q.tagIdByName(_:) -> String?       —— Data/Taxonomy.swift（extension Q, B.2; 纯本地同步）
-//  - IdxDb（P5 落地）→ IdxSearchable 注入 JdbSearch.idx; nil 或 localReady()==false → 全走远程
-//    （等价 Android localReady()==false）; 本文件不 import/store 任何具体 IdxDb。
+//  - T07：本机影子库/本地索引已移除，检索只走 PG 远程查询。
 //  - Perf 未落地 → perfSink 注入; tag/note 文案逐字（"db.fts" / "TIMEOUT 3000ms b=…"）。
 //
 // 与 Data/Q.swift 末尾"搜索委托"块约定的委托签名一致（Kotlin 标签逐参对应）:
@@ -31,52 +30,6 @@ import Foundation
 //   JdbSearch.count(q:scope:) async throws -> Int64（名义 throws; 内部 catch → -1）
 //   JdbSearch.tagId(t:) -> String?（同步）
 //   JdbSearch.words(q:) / looksLikeNumber(q:) / normalizeNumber(q:)（同步）
-
-/// 本地索引库注入协议 —— 对齐 Android core/cache/IdxDb 被本批文件调用的全部签名
-/// （docs/_extract/03_search_math.md §12 清单; 形参名以 IdxDb.kt 原文为准）。
-/// IdxDb 在 P5 才实现; 在此之前注入 nil, JdbSearch/ShtSearch 全部走远程。
-/// 所有方法同步 + throws（本地 SQLite 调用; 实现自行处理队列/错误）。
-public protocol IdxSearchable {
-    /// 本地索引是否就绪。实现须满足 Android 语义: IdxDb.countOf("idx_movies") >= 10000
-    /// 才返回 true（≥1 万行才启用本地优先, 避免小索引误导"全库"）。
-    func localReady() -> Bool
-
-    /// IdxDb.countOf(table): Long —— 1s TTL 缓存的表行数（仅认 idx_* 表名）
-    func countOf(table: String) throws -> Int64
-
-    /// IdxDb.countActors(): Long —— 女优总数（= countOf("idx_actors")）
-    func countActors() throws -> Int64
-
-    /// 影片检索: 多词 AND 子串; scope ∈ {title, number, all}（letter 同 number）
-    func searchMovies(q: String, scope: String, per: Int, offset: Int) throws -> [Row]
-
-    /// 检索计数（与 searchMovies 同口径）
-    func countMovies(q: String, scope: String) throws -> Int64
-
-    /// scope=actor 检索: 女优名子串 → 关系 → 影片按时间排序分页（子集, ≤50 人）
-    func searchActorMovies(q: String, page: Int, per: Int) throws -> [Row]
-
-    /// scope=actor 计数（与 searchActorMovies 同口径）
-    func countActorMovies(q: String) throws -> Int64
-
-    /// 按标签分页取影片（i_mt_tag 索引; tag_id 由调用方经 JdbSearch.tagId 反查）
-    /// （Android 形参名 tagId/limit/offset）
-    func searchMoviesByTag(tagId: String, limit: Int, offset: Int) throws -> [Row]
-
-    /// 标签计数（与 searchMoviesByTag 同口径）
-    func countMoviesByTag(tagId: String) throws -> Int64
-
-    /// tid 直达单行（idx_threads 全字段行）
-    func threadById(tid: String) throws -> Row?
-
-    /// 帖子检索: 多词 AND 子串; board/board_name/type/磁力过滤在 SQL 内完成
-    /// （Android 形参名 board/boardName; Q.shtLocal 调用传 main/cat）
-    func searchThreads(q: String, board: String, boardName: String, type: String,
-                       hasMagnet: Bool, limit: Int, offset: Int) throws -> [Row]
-
-    /// 帖子按排序键取页: sort ∈ {post_date, tid}; asc 生效（Android threadsBy(sort, asc, limit, offset)）
-    func threadsBy(sort: String, asc: Bool, limit: Int, offset: Int) throws -> [Row]
-}
 
 public enum JdbSearch {
 
@@ -94,21 +47,11 @@ public enum JdbSearch {
     /// 超时文案原文
     private static let FTS_TIMEOUT_NOTE = "远程检索超时 (3s)"
 
-    /// ★ S12-P1: 本地索引可搜的 scope
-    /// ★ S13-P4: + actor (idx_actors 预热后离线可搜; series 仍需联网)
-    /// ★ S14-P7 (L1): + tag (idx_movie_tags 预热后离线可搜)
-    public static let LOCAL_SCOPES: Set<String> = [
-        "title", "number", "letter", "all", "actor", "tag",
-    ]
-
     /// ★ P5.4 (2026-10-31): 输入是否形如番号 (ABP-123 / abp123 / FC2-PPV-…)。
     /// 归一: 去 -/_ → 小写。精确模式用 `number = ? OR number LIKE 'abp-%'` 前缀形态
     /// (走 idx_movies_number, 绝不 %x%)。
     private static let NUMBER_RE = try! NSRegularExpression(
         pattern: "^[A-Za-z]{2,10}[-_]?[0-9]{2,6}$")
-
-    /// 本地索引库注入点（P5 IdxDb; App 层启动时赋值一次; nil = 无本地索引 → 全走远程）
-    public static var idx: IdxSearchable?
 
     /// Perf 桥（Android com.jdlv.mobile.core.net.Perf.mark(tag, note);
     /// iOS Perf 未落地, App 层注入 os.Logger 桥; nil = 静默）
@@ -181,119 +124,6 @@ public enum JdbSearch {
         let p = PgLike.prefix(q)
         return ("name ILIKE ? OR aliases ILIKE ? OR other_name ILIKE ?",
                 [.string(p), .string(p), .string(p)])
-    }
-
-    // MARK: - 本地索引检索（★ S12-P1: 主路径; IdxDb 键表+标题原文）
-
-    /// 本地索引是否就绪 (≥1 万行才启用本地优先, 避免小索引误导"全库")
-    /// （阈值在 IdxSearchable.localReady() 实现内, 见协议注释）
-    public static func localReady() -> Bool {
-        idx?.localReady() ?? false
-    }
-
-    /// ★ S13-P4: 女优本地索引是否就绪 (预热后 ≥1000 才启用 scope=actor 本地路)
-    public static func actorLocalReady() -> Bool {
-        guard let idx else { return false }
-        let n = (try? idx.countActors()) ?? 0
-        return n >= 1000
-    }
-
-    /// 本地索引检索 (IdxDb 多词 AND 子串; 精确全量, 无 5000 截断)。
-    /// scope ∈ {title, number, letter, all, actor, tag}; tag/series 本地无该列 → 空页 +
-    /// derived 提示"需联网" (调用方应走远程)。
-    /// ★ S13-P4: actor → idx_actors 子串 → idx_movie_actors → idx_movies;
-    /// all → title/number + actor 两路合并 (id 去重, release_date DESC)。
-    public static func searchLocalIdx(
-        q: String, scope: String, page: Int, per: Int
-    ) async throws -> Page {
-        let query = q.trimmingCharacters(in: .whitespacesAndNewlines)
-        if query.isEmpty {
-            return Page(items: [], page: page, approx: false, served: "local")
-        }
-        if !LOCAL_SCOPES.contains(scope) {
-            return Page(items: [], page: page, approx: true,
-                        derived: "标签/系列搜索需联网", served: "local")
-        }
-        guard let idx else {
-            // 未注入本地索引库 = 等价空索引（上游 localReady() 已拦截, 防御路径）
-            return Page(items: [], page: page, approx: false, served: "local")
-        }
-        switch scope {
-        case "actor":
-            if !actorLocalReady() {
-                return Page(items: [], page: page, approx: true,
-                            derived: "本地女优索引未就绪 (预热中/未开启), 需联网", served: "local")
-            }
-            let rows = try idx.searchActorMovies(q: query, page: page, per: per)
-            return Page(items: rows, page: page, approx: false,
-                        derived: "本地索引（女优）", served: "local")
-
-        case "tag":
-            // ★ S14-P7 (L1): 标签本地检索 —— tag 文本/数字反查 tag_id,
-            //   idx_movie_tags (i_mt_tag) 分页; 不存在的标签给明确空态提示
-            guard let tid = tagId(t: query) else {
-                return Page(items: [], page: page, approx: true,
-                            derived: "标签不存在", served: "local")
-            }
-            let rows = try idx.searchMoviesByTag(
-                tagId: tid, limit: per, offset: (page - 1) * per)
-            return Page(items: rows, page: page, approx: false,
-                        derived: "本地索引（标签）", served: "local")
-
-        case "all":
-            let base = try idx.searchMovies(
-                q: query, scope: "all", per: per, offset: (page - 1) * per)
-            let extra = actorLocalReady()
-                ? (try idx.searchActorMovies(q: query, page: page, per: per))
-                : []
-            if extra.isEmpty {
-                return Page(items: base, page: page, approx: false,
-                            derived: "本地索引", served: "local")
-            }
-            // (base + extra) 以 id 串去重（Kotlin seen.add 语义: 首现保留, 空 id 互相吞并同键）
-            var seen = Set<String>()
-            var merged: [Row] = []
-            for r in base + extra {
-                let key = r.isNull("id") ? "" : r.s("id")
-                if seen.insert(key).inserted { merged.append(r) }
-            }
-            // 字符串比较降序: release_date, 后 id 兜底（compareByDescending toString 语义）
-            merged.sort { a, b in
-                (a.s("release_date"), a.s("id")) > (b.s("release_date"), b.s("id"))
-            }
-            return Page(items: Array(merged.prefix(per)), page: page, approx: true,
-                        derived: "本地索引（含女优）", served: "local")
-
-        default:
-            let rows = try idx.searchMovies(
-                q: query, scope: scope, per: per, offset: (page - 1) * per)
-            return Page(items: rows, page: page, approx: false,
-                        derived: "本地索引", served: "local")
-        }
-    }
-
-    /// 本地索引计数 (异步; 失败 -1 → UI 显示"已加载 N 条");
-    /// ★ S13-P4: actor/all 支持; ★ S14-P7: tag 支持。
-    /// 注意: "all" 计数 = title/number 路计数 + actor 路计数（不去重相加, 原样语义）。
-    public static func countLocalIdx(q: String, scope: String) async -> Int64 {
-        guard let idx else { return 0 }   // 未注入 = 等价空索引口径
-        let trimmed = q.trimmingCharacters(in: .whitespacesAndNewlines)
-        do {
-            switch scope {
-            case "actor":
-                return actorLocalReady() ? (try idx.countActorMovies(q: trimmed)) : 0
-            case "tag":
-                guard let tid = tagId(t: trimmed) else { return 0 }
-                return try idx.countMoviesByTag(tagId: tid)
-            case "all":
-                return (try idx.countMovies(q: trimmed, scope: "all"))
-                    + (try idx.countActorMovies(q: trimmed))
-            default:
-                return try idx.countMovies(q: trimmed, scope: scope)
-            }
-        } catch {
-            return -1   // 计数失败不阻塞, UI 显示"已加载 N 条"
-        }
     }
 
     /// tag 文本 → tag_id (assets/tags_index.json 反查; 数字原样返回)

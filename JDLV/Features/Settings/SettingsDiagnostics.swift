@@ -146,7 +146,6 @@ enum SettingsDiagnostics {
     @MainActor
     static func applyConnTestOutcome(_ result: String, store: SettingsStore) {
         guard result.hasPrefix("✓") else { return }
-        Db.clearOffline()
         Db.reset()
         store.bumpData()
         AppServices.shared.showToast(SettingsCopy.dsTestSuccessToast)
@@ -428,169 +427,45 @@ enum SettingsEffects {
     }
 }
 
-// MARK: - 离线索引/向量库 hub（懒建；只调用 JDLVCore 公开 API）
+// MARK: - 离线索引/向量库 hub（T07：Core 影子库/同步/索引已移除，仅保留空壳 API 供设置 UI 编译）
 
-/// IdxDb + SyncCoordinator + EmbStore 懒加载单例。
-/// 目录布局：Application Support/{idx.db, embs.db}（P13 页面接线复用同一布局）。
+/// 设置页仅用于编译的启动结果占位（T07 移除 SyncCoordinator 后；不再驱动预热）
+enum StartResult { case STARTED, NO_CHANGE, ALREADY_RUNNING, DISABLED, FAILED }
+
+/// 设置页进度快照占位（T07 移除了 SyncCoordinator；恒零状态）
+struct SyncState: Equatable {
+    var running = false
+    var movies: Int64 = 0
+    var threads: Int64 = 0
+    var actors: Int64 = 0
+    var actorTotal: Int64 = 0
+    var phase = ""
+    var speedPerMin: Int64 = 0
+    var etaSec: Int64 = 0
+    var note = ""
+    var lastRunAt: String? = nil
+    var nextRunAt: String? = nil
+    var lastError = ""
+}
+
 @MainActor
 final class SettingsIndexHub {
-
     static let shared = SettingsIndexHub()
-
-    /// 快照盒（单例持有、永不换实例；SettingsView 只做 update 推送，
-    /// provider 闭包可直接捕获该实例 —— 避免 SettingsView 重建后闭包拿到旧盒）
     let box = SettingsSnapshotBox()
+    var syncIfReady: SyncState? { nil }
+    func warmUpAsync() -> Task<Int64, Never> { Task { 0 } }
+    func embStatsAsync() async -> (count: Int, bytes: Int64)? { nil }
+    func applyEmbBudget(mb: Int) {}
+    func clearEmbs() {}
+}
 
-    private var _sync: SyncCoordinator?
-    private var idxFailed = false
-    private var _emb: EmbStore?
-    private var embFailed = false
+extension StartResult { static let DISABLED_ = StartResult.DISABLED }
 
-
-    /// Application Support 目录（含尾分隔符的 path, 与 JDLVCore filePath 拼接规则一致）
-    static var supportDir: String {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        return base.path.hasSuffix("/") ? base.path : base.path + "/"
-    }
-
-    /// WarmSettings 提供器（AppSettings → WarmSettings 映射；纯函数 → nonisolated，
-    /// 供后台 warmUpAsync 构建的 SyncCoordinator settings 闭包在任意线程调用）
-    nonisolated static func warmSettings(_ s: AppSettings) -> WarmSettings {
-        WarmSettings(
-            enabled: s.shadowEnabled,
-            idxMode: s.shadowMode == 1,
-            limitJdb: LimitMath.normalizeStored(s.shadowLimitJdb),
-            limitSht: LimitMath.normalizeStored(s.shadowLimitSht),
-            actorIndex: s.shadowActorIndex,
-            actorLinks: s.shadowActorLinks,
-            tagIndex: s.shadowTagIndex)
-    }
-
-    /// SyncCoordinator（懒建一次；建失败恒 nil, 调用方按"未启用"展示）
-    /// R5 P3：含懒建（首次访问在调用线程打开 SQLite）→ 只允许后台线程或用户动作路径调用；
-    /// 主线程展示路径一律用 syncIfReady。
-    var sync: SyncCoordinator? {
-        if _sync != nil { return _sync }
-        if idxFailed { return nil }
-        do {
-            let idx = try IdxDb(directory: Self.supportDir)
-            let snapshot = box
-            let coordinator = SyncCoordinator(
-                idx: idx,
-                source: WarmDbSourceFactory(),
-                settings: { SettingsIndexHub.warmSettings(snapshot.settings) })
-            _sync = coordinator
-            return coordinator
-        } catch {
-            idxFailed = true
-            return nil
-        }
-    }
-
-    /// R5 P3：已建实例只读访问（绝不触发 IdxDb 构建 —— 主线程展示/定时路径专用）
-    var syncIfReady: SyncCoordinator? { _sync }
-
-    /// R5 P3：后台构建结果登记（仅 warmUpAsync 的 MainActor.run 中调用；已有实例则丢弃后台副本）
-    func adoptBuiltSync(_ c: SyncCoordinator) { if _sync == nil { _sync = c } }
-    /// R5 P3：后台构建失败登记
-    func markIdxFailed() { idxFailed = true }
-
-    /// R5 P3：后台预热（IdxDb 打开 + refreshStats + 实际占用全部离主线程；幂等）。
-    /// SQLite I/O 在 detached 上下文执行，@MainActor 只做结果登记（无 I/O）。
-    /// 返回 usageBytes(fast:false)（含 WAL）；未启用/失败 → 0。
-    /// 注意：若用户动作路径先在主线程懒建了实例，后台副本将被 adoptBuiltSync 丢弃（防双实例）。
-    @discardableResult
-    func warmUpAsync() -> Task<Int64, Never> {
-        let box = self.box
-        let dir = Self.supportDir
-        return Task.detached(priority: .utility) {
-            perfNote("warmUp: idxdb-begin")
-            let t0 = Date()
-            do {
-                let idx = try IdxDb(directory: dir)
-                perfNote("warmUp: idxdb-open \(Date().timeIntervalSince(t0))s")
-                let coordinator = SyncCoordinator(
-                    idx: idx,
-                    source: WarmDbSourceFactory(),
-                    settings: { SettingsIndexHub.warmSettings(box.settings) })
-                coordinator.refreshStats()
-                perfNote("warmUp: refreshStats \(Date().timeIntervalSince(t0))s")
-                await MainActor.run { SettingsIndexHub.shared.adoptBuiltSync(coordinator) }
-                let bytes = idx.usageBytes(fast: false)
-                perfNote("warmUp: usage \(Date().timeIntervalSince(t0))s bytes=\(bytes)")
-                return bytes
-            } catch {
-                perfNote("warmUp: failed \(Date().timeIntervalSince(t0))s")
-                await MainActor.run { SettingsIndexHub.shared.markIdxFailed() }
-                return 0
-            }
-        }
-    }
-
-    // MARK: EmbStore（语义向量缓存）
-
-    /// 懒开 EmbStore（失败恒 nil）—— 仅用户动作路径调用；展示路径用 embStatsAsync
-    private func emb() -> EmbStore? {
-        if _emb != nil { return _emb }
-        if embFailed { return nil }
-        do {
-            let store = try EmbStore(directory: Self.supportDir)
-            _emb = store
-            return store
-        } catch {
-            embFailed = true
-            return nil
-        }
-    }
-
-    /// R5 P3：后台打开 EmbStore + 统计（懒建离主线程；@MainActor 只做已建实例读取/登记）。
-    /// 展示路径（SemanticModelCard.onAppear）专用。
-    @MainActor
-    func embStatsAsync() async -> (count: Int, bytes: Int64)? {
-        if let e = _emb {
-            return await Task.detached(priority: .utility) { [e] in
-                guard let c = try? e.count(), let b = try? e.usageBytes() else { return nil }
-                return (Int(c), b)
-            }.value
-        }
-        if embFailed { return nil }
-        let dir = Self.supportDir
-        perfNote("embStats: embstore-begin")
-        let t0 = Date()
-        do {
-            let e = try await Task.detached(priority: .utility) { try EmbStore(directory: dir) }.value
-            perfNote("embStats: embstore-open \(Date().timeIntervalSince(t0))s")
-            if _emb == nil { _emb = e }
-            let st: (count: Int, bytes: Int64)? = await Task.detached(priority: .utility) { [e] in
-                guard let c = try? e.count(), let b = try? e.usageBytes() else { return nil }
-                return (Int(c), b)
-            }.value
-            perfNote("embStats: done \(Date().timeIntervalSince(t0))s")
-            return st
-        } catch {
-            perfNote("embStats: failed \(Date().timeIntervalSince(t0))s")
-            embFailed = true
-            return nil
-        }
-    }
-
-    /// (条数, 字节)；未就绪 → nil（显示 "…"）
-    func embStats() -> (count: Int, bytes: Int64)? {
-        guard let e = emb(), let c = try? e.count(), let b = try? e.usageBytes() else { return nil }
-        return (Int(c), b)
-    }
-
-    /// 容量热更新（S15-14：立即更新 maxBytes 并 trim 至 90%；0 = 不限）
-    func applyEmbBudget(mb: Int) {
-        guard let e = emb() else { return }
-        e.maxBytes = mb <= 0 ? 0 : Int64(mb) * 1_048_576
-        try? e.prune()
-    }
-
-    /// 清空向量缓存
-    func clearEmbs() {
-        guard let e = emb() else { return }
-        try? e.clear()
-    }
+// MARK: - T07 临时兼容占位（Core 的 LimitMath/索引已移除；仅保证设置页代码可编译）
+enum LimitMath {
+    static func format(_ v: Int) -> String { NumberFormatter.localizedString(from: NSNumber(value: v), number: .decimal) }
+    static func normalizeStored(_ v: Int) -> Int { max(0, v) }
+    static func parseWan(_ s: String) -> Int64? { Int64((Double(s) ?? 0) * 10000) }
+    static func parseCount(_ s: String) -> Int64? { Int64(s) }
+    static func isValid(_ v: Int64?) -> Bool { (v ?? -1) >= 0 }
 }

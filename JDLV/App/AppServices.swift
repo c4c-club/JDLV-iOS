@@ -19,7 +19,7 @@ final class AppServices: ObservableObject {
 
     /// 全局 Toast（VM 侧 showToast 写入，页面无需订阅）
     @Published var toast: String?
-    /// javdb 库离线（横幅分段一）
+    /// javdb 库离线（横幅分段一；T07：仅由网络状态驱动，不再读 Core 离线标记）
     @Published var offlineJdb = false
     /// 98t 库离线（横幅分段二）
     @Published var offlineSht = false
@@ -48,12 +48,12 @@ final class AppServices: ObservableObject {
         offlineSht = sht
     }
 
-    /// 合并入口：网络不可用（全局）或某库 Core 离线标记命中 → 该库横幅；
-    /// 之前有任一库离线、现在全部恢复 → showRestored()（恢复横幅 + bumpNet 由
-    /// NetworkMonitor 迁移路径负责，此处只处理「Db 标记恢复」的增量）。
+    /// 合并入口：网络不可用（全局）→ 两库横幅；
+    /// 之前有任一库离线、现在全部恢复 → showRestored()。
+    /// T07：Core 离线软标记已移除，不再读取 Db.offline*。
     func syncOfflineFlags(networkOnline: Bool) {
-        let jdb = !networkOnline || Db.offlineJdb
-        let sht = !networkOnline || Db.offlineSht
+        let jdb = !networkOnline
+        let sht = !networkOnline
         let wasAny = offlineJdb || offlineSht
         offlineJdb = jdb
         offlineSht = sht
