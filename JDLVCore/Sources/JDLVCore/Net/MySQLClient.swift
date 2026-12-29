@@ -24,10 +24,17 @@ public final class MySQLClient {
         guard let conn else {
             throw DbError(kind: .connection, message: "not connected")
         }
+        // T02：业务 SQL 一律写 `?`，发往 PG 前按顺序改写为 $1…$n（字符串/注释/双引号标识符内的 ? 不改）
+        let rewritten: String
+        switch PgPlaceholder.renumberPlaceholders(sql) {
+        case .success(let s): rewritten = s
+        case .failure(let e):
+            throw DbError(kind: .semantic, message: e.description, errorCode: nil, sqlState: nil)
+        }
         let binds: [PostgresData] = params.map { MySQLPool.toPostgresData($0) }
         let ts = timeoutSec ?? settings.queryTimeout
         let box = OneShot<[Row]>(on: conn.eventLoop)
-        let fut = conn.query(sql, binds)
+        let fut = conn.query(rewritten, binds)
         fut.whenComplete { r in
             switch r {
             case .success(let result): box.succeed(result.rows.map(MySQLPool.normRow))

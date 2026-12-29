@@ -514,8 +514,16 @@ public final class MySQLPool {
         let conn = slot.conn
         let el = conn.eventLoop
         let box = OneShot<[Row]>(on: el)
+        // T02：业务 SQL 一律写 `?`；SqlPolicy.guard_ 已按原始 `?` SQL 校验过模板（在 query() 入口），
+        // 这里在真正发往 PG 前按顺序改写为 $1…$n（字符串/注释/双引号标识符内的 ? 不改）。
+        let rewritten: String
+        switch PgPlaceholder.renumberPlaceholders(sql) {
+        case .success(let s): rewritten = s
+        case .failure(let e):
+            throw DbError(kind: .semantic, message: e.description, errorCode: nil, sqlState: nil)
+        }
         let binds: [PostgresData] = params.map { Self.toPostgresData($0) }
-        let fut = conn.query(sql, binds)
+        let fut = conn.query(rewritten, binds)
         fut.whenComplete { r in
             switch r {
             case .success(let result): box.succeed(result.rows.map(Self.normRow))
@@ -662,6 +670,11 @@ public final class MySQLPool {
 
     // MARK: - PostgreSQL 值转换（对齐 DbPool.norm）
 
+    /// SQLValue → PostgresData（T02 类型映射）：
+    /// - .null / nil → NULL（.null，无 value）
+    /// - .int(Int64) → int8/bigint 二进制（8 字节大端；PG 不做 text→bigint 隐式转换，句柄/计数必须走这里）
+    /// - .double → float8 二进制；.string → text UTF8；.bool → bool 1 字节；.data → bytea 原始字节
+    /// postgres-nio 绑定时会在 Parse 里声明参数 OID，并在 Bind 里用二进制格式发送每个值。
     static func toPostgresData(_ v: SQLValue?) -> PostgresData {
         switch v {
         case nil, .some(.null):
@@ -682,39 +695,74 @@ public final class MySQLPool {
     /// 行规范化（列名用 label；同名列后写覆盖 —— Android LinkedHashMap 语义，
     /// row.column() 只返回首个匹配，必须按位置取值；A10/R10：列序写入 orderedKeys）
     static func normRow(_ row: PostgresRow) -> Row {
-        let ra = row.makeRandomAccess()
+        normCells(row.map { $0 })
+    }
+
+    /// 纯函数：按结果列序把 PostgresCell 规范化为 Row（保持列序与同名列覆盖语义）。
+    static func normCells(_ cells: [PostgresCell]) -> Row {
         var map: [String: SQLValue] = [:]
         var ordered: [String] = []
-        for i in 0..<ra.count {
-            let cell = ra[i]
+        for cell in cells {
             map[cell.columnName] = normCell(cell)
             ordered.append(cell.columnName)
         }
         return Row(map: map, orderedKeys: ordered)
     }
 
-    /// PG 文本协议返回值规范化：优先按 PostgresDataType 映射为 .int/.double/.bool，
-    /// 其余保持字符串（日期/时间戳/数值文本等由 T02 进一步对齐）。
+    /// 单元格规范化（T02：按 PostgresDataType 映射到 SQLValue；不做字符串→数字的猜测）。
+    /// - NULL → .null
+    /// - int2/int4/int8/oid（以及 xid/cid 这类 4 字节事务 ID）→ .int(Int64)
+    /// - float4/float8 → .double
+    /// - text/varchar/bpchar/name → .string（name 是标识符文本，绝不能当整数）
+    /// - bytea → .data（原始字节；不再当 UTF8 文本）
+    /// - bool → .bool
+    /// - numeric → .string（PG numeric 是任意精度十进制；不转 Double 以免丢精度，需要数值时上层再解析）
+    /// - money / date / time / timestamp / uuid / json / 用户自定义枚举等 → .string（PostgresData 的文本表示；json/jsonb 二进制按 UTF8 原始字节兜底）
+    /// 无法解码的二进制内容降级为 .string（空串），绝不崩溃。
     static func normCell(_ cell: PostgresCell) -> SQLValue {
         guard let bytes = cell.bytes else { return .null }
         let data = PostgresData(type: cell.dataType, typeModifier: nil, formatCode: cell.format, value: bytes)
         switch cell.dataType {
         case .null:
             return .null
-        case .int2, .int4, .int8, .oid, .xid, .cid, .char, .name:
-            if let i = data.int { return .int(Int64(i)) }
-            return .string(data.string ?? "")
-        case .float4, .float8, .numeric, .money:
-            if let d = data.double { return .double(d) }
-            return .string(data.string ?? "")
         case .bool:
             if let b = data.bool { return .bool(b) }
             return .string(data.string ?? "")
-        case .bytea:
-            if let bytes = data.bytes { return .string(String(decoding: bytes, as: UTF8.self)) }
-            return .string("")
-        default:
+        case .int2, .int4, .int8, .oid:
+            if let i = data.int64 { return .int(i) }
             return .string(data.string ?? "")
+        case .xid, .cid:
+            // xid/cid：二进制 4 字节无符号整数（PostgresData 的 int64 访问器不覆盖这两类）
+            var buf = bytes
+            if cell.format == .binary, let u = buf.readInteger(endianness: .big, as: UInt32.self) {
+                return .int(Int64(u))
+            }
+            if let i = data.int64 { return .int(i) }
+            return .string(data.string ?? "")
+        case .float4, .float8:
+            if let d = data.double { return .double(d) }
+            return .string(data.string ?? "")
+        case .numeric:
+            // 显式按字符串保留十进制（PostgresData.string 对 binary numeric 返回校验后的十进制文本）
+            if let s = data.string { return .string(s) }
+            return .string(String(decoding: bytes.readableBytesView, as: UTF8.self))
+        case .text, .varchar, .bpchar, .name:
+            if let s = data.string { return .string(s) }
+            return .string(String(decoding: bytes.readableBytesView, as: UTF8.self))
+        case .char:
+            // 内部单字节 "char" 类型
+            return .string(String(decoding: bytes.readableBytesView, as: UTF8.self))
+        case .bytea:
+            if let raw = data.bytes { return .data(Data(raw)) }
+            return .data(Data())
+        case .money:
+            // money 二进制为 Int64（分）；PostgresData.string 转十进制定点文本，避免 Double 丢精度
+            if let s = data.string { return .string(s) }
+            return .string(String(decoding: bytes.readableBytesView, as: UTF8.self))
+        default:
+            if let s = data.string { return .string(s) }
+            // json/jsonb 等库未提供文本表示的二进制类型：按 UTF8 原文兜底
+            return .string(String(decoding: bytes.readableBytesView, as: UTF8.self))
         }
     }
 }

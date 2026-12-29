@@ -117,8 +117,54 @@ public enum Q {
         }
     }
 
-    /// [String] → [SQLValue?]（参数便捷）。
+    /// [String] → [SQLValue?]（参数便捷；仅用于 TEXT/VARCHAR 列，PG 不做隐式类型转换）。
     static func strs(_ a: [String]) -> [SQLValue?] { a.map { SQLValue.string($0) as SQLValue? } }
+
+    // MARK: - T02：PG bigint 参数解析（严格 ASCII 十进制；禁止猜测/截断）
+
+    /// 解析 PG bigint 列的字符串入参：trim 后仅接受十进制整数（可带 +/- 号），
+    /// 空串、小数、十六进制、全角数字、溢出 → nil（调用方 fail-closed 或跳过）。
+    static func parsePgInt64(_ s: String) -> Int64? {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return nil }
+        let bytes = Array(t.utf8)
+        var idx = 0
+        var neg = false
+        if bytes[0] == 0x2B || bytes[0] == 0x2D { neg = bytes[0] == 0x2D; idx = 1 }
+        guard idx < bytes.count else { return nil }
+        var acc: UInt64 = 0
+        for b in bytes[idx...] {
+            guard b >= 0x30 && b <= 0x39 else { return nil }
+            let d = UInt64(b - 0x30)
+            if neg {
+                guard acc <= (UInt64(Int64.max) + 1 - d) / 10 else { return nil }
+                acc = acc * 10 + d
+            } else {
+                guard acc <= (UInt64(Int64.max) - d) / 10 else { return nil }
+                acc = acc * 10 + d
+            }
+        }
+        if neg { return acc == UInt64(Int64.max) + 1 ? Int64.min : -Int64(acc) }
+        return Int64(acc)
+    }
+
+    /// m.year（PG bigint）：trim 后必须恰为 4 位 ASCII 数字且年份落在 1...9999
+    /// （与 DateRange.monthRange 的年份有效域一致："2024"→2024，"0024"→24；"24"、"0000"、符号、全角数字、越界 → nil）。
+    static func parsePgYear(_ s: String) -> Int64? {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        let b = Array(t.utf8)
+        guard b.count == 4, b.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }),
+              let v = Int64(t), (1...9999).contains(v) else { return nil }
+        return v
+    }
+
+    /// sht.tid（PG bigint）：trim 后必须全为 ASCII 数字的非负整数（不接受符号前缀）；
+    /// 空串、非数字、小数、负数、溢出、全角数字 → nil。
+    static func parsePgTid(_ s: String) -> Int64? {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, t.utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }) else { return nil }
+        return parsePgInt64(t)
+    }
 
     /// Kotlin padStart(2, '0')。
     static func padStart2(_ s: String) -> String {
@@ -314,21 +360,31 @@ public enum Q {
     // 模板 id：jdb.top250.page / jdb.top250.count(small)。OFFSET 无上限钳制。
 
     public static func top250(year: String? = nil, page: Int = 1, per: Int = 40) async throws -> [String: Any] {
-        let w = (year?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-            ? "" : " WHERE m.year = ?"
+        // T02：m.year 在 PG 是 bigint；绑定必须是 Int64（文本参数 PG 不会隐式转数值）。
+        // 空/空白 year → 不筛选；非空但非法（非十进制整数或越界）→ fail-closed：不查库，返回空页。
+        let yearText = year?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let w = yearText.isEmpty ? "" : " WHERE m.year = ?"
+        let yearInt: Int64? = yearText.isEmpty ? nil : parsePgYear(yearText)
+        if !yearText.isEmpty && yearInt == nil {
+            return [
+                "items": [Row](), "total": Int64(0), "page": page, "per": per,
+                "year": year ?? "",
+            ]
+        }
         let cols = await movieCols()
         let listSql = "SELECT \(cols), r.`rank` FROM rankings_top250 r JOIN movies m ON m.id = r.movie_id" +
             "\(w) ORDER BY r.`rank` LIMIT ? OFFSET ?"
         let off = (page - 1) * per
+        let yearArg: SQLValue? = yearInt.map { SQLValue.int($0) }
         let args: [SQLValue?] = w.isEmpty
             ? [.int(Int64(per)), .int(Int64(off))]
-            : [.string(year!), .int(Int64(per)), .int(Int64(off))]
+            : [yearArg, .int(Int64(per)), .int(Int64(off))]
         let rows = try await Db.query("jdb", listSql, args)
         // COUNT 同步前置
         let cnt = try await Db.scalar(
             "jdb",
             "SELECT COUNT(*) c FROM rankings_top250 r JOIN movies m ON m.id = r.movie_id\(w)",
-            w.isEmpty ? [] : [.string(year!)])
+            w.isEmpty ? [] : [yearArg])
         return [
             "items": rows, "total": cnt, "page": page, "per": per,
             "year": year ?? "",
@@ -366,9 +422,13 @@ public enum Q {
                 params.append(.string(range.0))
                 params.append(.string(range.1))
             } else {
+                // T02：m.year 在 PG 是 bigint，必须绑 Int64；非十进制整数或越界 → fail-closed（与上面非法年月同口径）
+                guard let y = parsePgYear(f.year) else {
+                    return (" WHERE 1=0", [], nil)
+                }
                 // 列存在才加
                 clauses.append("m.year = ?")
-                params.append(.string(f.year))
+                params.append(.int(y))
             }
         } else if !f.month.isEmpty && f.year.isEmpty {
             // 仅月（无年）→ substr 无索引 → 派生表窗口（★ S16-06 与 COUNT 同口径）
@@ -1176,8 +1236,12 @@ public enum Q {
 
     /// shtThreadRemote〔私有〕：$tt/$tm/$te/$ti/$tv 为 Db.tableOf 结果插值。
     static func shtThreadRemote(_ tid: String) async throws -> [String: Any]? {
+        // T02：sht.tid 在 PG 是 bigint，tid 条件一律绑 Int64；
+        // 非法 tid（空/非十进制整数/溢出）→ 不查库，直接 nil（调用方 shtThread 回落本地或空）。
+        guard let tidInt = parsePgTid(tid) else { return nil }
+        let tidParam: [SQLValue?] = [.int(tidInt)]
         let tt = await Db.tableOf("sht", "threads")
-        let rows = try await Db.query("sht", "SELECT * FROM \(tt) WHERE tid = ?", strs([tid]))
+        let rows = try await Db.query("sht", "SELECT * FROM \(tt) WHERE tid = ?", tidParam)
         if rows.isEmpty { return nil }
         var t = jrow(rows[0])
         let tm = await Db.tableOf("sht", "magnets")
@@ -1187,7 +1251,7 @@ public enum Q {
         let mags = try await Db.query(
             // ★ R8: 新库 sht magnets 无 name/size 列 (hash,tid,first_seen,link)；UI 对空值自动隐藏
             "sht", "SELECT hash, first_seen, link FROM \(tm) WHERE tid = ?",
-            strs([tid])).map { r -> [String: Any] in
+            tidParam).map { r -> [String: Any] in
                 var m = jrow(r)
                 if js(m, "link").isEmpty {
                     m["link"] = "magnet:?xt=urn:btih:" + js(m, "hash")
@@ -1196,12 +1260,12 @@ public enum Q {
             }
         t["magnets"] = mags
         t["ed2k"] = try await Db.query(
-            "sht", "SELECT url, name, size, first_seen FROM \(te) WHERE tid = ?", strs([tid]))
+            "sht", "SELECT url, name, size, first_seen FROM \(te) WHERE tid = ?", tidParam)
         t["images"] = try await Db.query(
-            "sht", "SELECT url FROM \(ti) WHERE tid = ?", strs([tid]))
+            "sht", "SELECT url FROM \(ti) WHERE tid = ?", tidParam)
             .compactMap { rowToString($0, "url") }
         t["videos"] = try await Db.query(
-            "sht", "SELECT url FROM \(tv) WHERE tid = ?", strs([tid]))
+            "sht", "SELECT url FROM \(tv) WHERE tid = ?", tidParam)
             .compactMap { rowToString($0, "url") }
         // 正文 blocks：article.trimStart().startsWith("[") 时按 JSONArray 解析；
         // 字符串键 t/i/b/c/al（有键且非 null 才放，optString），整型键 sz（optInt）。
@@ -1297,17 +1361,28 @@ public enum Q {
             var byTid: [String: Row] = [:]
             for r in rows { byTid[r.s("tid")] = r }
             var i = 0
+            // T02：tid 为 PG bigint —— 子表 IN 条件按 Int64 绑定（chunk 仍是字符串行键，用于关联分组与输出）。
+            // 非法/空 tid 的字符串不进入绑定参数（跳过）；占位符个数按有效 Int64 个数生成，保证与参数一一对应。
             let tids = rows.map { $0.s("tid") }
             while i < tids.count {
                 let chunk = Array(tids[i..<min(i + 500, tids.count)])
-                let ph = chunk.map { _ in "?" }.joined(separator: ",")
-                let magRows = try await Db.query(
-                    // ★ R8: 新库 sht magnets 无 size 列 → 导出行 size 兜空
-                    "sht", "SELECT tid, hash FROM \(tm) WHERE tid IN (\(ph))", strs(chunk))
-                let ed2kRows = try await Db.query(
-                    "sht", "SELECT tid, url, size FROM \(te) WHERE tid IN (\(ph))", strs(chunk))
-                let vidRows = try await Db.query(
-                    "sht", "SELECT tid, url FROM \(tv) WHERE tid IN (\(ph))", strs(chunk))
+                let chunkInts = chunk.compactMap { parsePgTid($0) }
+                let magRows: [Row]
+                let ed2kRows: [Row]
+                let vidRows: [Row]
+                if chunkInts.isEmpty {
+                    magRows = []; ed2kRows = []; vidRows = []
+                } else {
+                    let ph = chunkInts.map { _ in "?" }.joined(separator: ",")
+                    let phArgs: [SQLValue?] = chunkInts.map { .int($0) }
+                    magRows = try await Db.query(
+                        // ★ R8: 新库 sht magnets 无 size 列 → 导出行 size 兜空
+                        "sht", "SELECT tid, hash FROM \(tm) WHERE tid IN (\(ph))", phArgs)
+                    ed2kRows = try await Db.query(
+                        "sht", "SELECT tid, url, size FROM \(te) WHERE tid IN (\(ph))", phArgs)
+                    vidRows = try await Db.query(
+                        "sht", "SELECT tid, url FROM \(tv) WHERE tid IN (\(ph))", phArgs)
+                }
                 let magByTid = Dictionary(grouping: magRows) { $0.s("tid") }
                 let ed2kByTid = Dictionary(grouping: ed2kRows) { $0.s("tid") }
                 let vidByTid = Dictionary(grouping: vidRows) { $0.s("tid") }

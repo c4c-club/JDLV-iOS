@@ -314,9 +314,10 @@ public final class WarmDbSource: WarmSource {
     public func threads(beforeTid: Int64, batch: Int) async throws -> [Row] {
         let tt = await Db.tableOf("sht", "threads")
         let cols = await threadCols(table: tt)
+        // T02：sht.tid 是 PG bigint —— keyset 游标 beforeTid 直接绑 Int64（不再转 String）
         return try await Db.query(
             "sht", Self.threadsKeysetSql(table: tt, cols: cols),
-            [SQLValue?.some(.string(String(beforeTid))), .some(.int(Int64(batch)))])
+            [SQLValue?.some(.int(beforeTid)), .some(.int(Int64(batch)))])
     }
 
     public func actors(beforeId: String, batch: Int) async throws -> [Row] {

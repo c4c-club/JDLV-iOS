@@ -181,10 +181,15 @@ public enum ShtSearch {
         let orderCol = "t." + orderColOf(sort: sort)
         let keyset = anchor != nil
         if let a = anchor {
+            // T02：锚点第二项是 sht.tid（PG bigint），必须绑 Int64；非十进制整数/负数/溢出 → fail-closed 空页（不放宽为 0 误命中）。
+            guard let anchorTid = Q.parsePgTid(a.1) else {
+                return Page(items: [], covers: [:], page: page, approx: true,
+                            derived: "锚点 tid 非法，已忽略该页续页请求")
+            }
             whereClause.append("(\(orderCol) < ? OR (\(orderCol) = ? AND t.tid < ?))")
             params.append(.string(a.0))
             params.append(.string(a.0))
-            params.append(.string(a.1))
+            params.append(.int(anchorTid))
         }
         let offset = keyset ? 0 : (page - 1) * per
 
@@ -207,12 +212,22 @@ public enum ShtSearch {
     /// 封面: 一次 IN 聚合 (PK(tid,url) 前缀)
     public static func fetchCovers(tids: [String]) async throws -> [String: String] {
         if tids.isEmpty { return [:] }
+        // T02：thread_images.tid 是 PG bigint —— 参数绑 Int64；非法/空 tid 不进入 IN 列表（直接跳过），
+        // 占位符个数与有效参数个数一一对应（去重保持首次出现顺序，避免重复绑定）。
+        var seen = Set<Int64>()
+        var ints: [Int64] = []
+        for t in tids {
+            guard let v = Q.parsePgTid(t), !seen.contains(v) else { continue }
+            seen.insert(v)
+            ints.append(v)
+        }
+        if ints.isEmpty { return [:] }
         let ti = await Db.tableOf("sht", "thread_images")
-        let ph = tids.map { _ in "?" }.joined(separator: ",")
+        let ph = ints.map { _ in "?" }.joined(separator: ",")
         let rows = try await Db.query(
             "sht",
             "SELECT tid, MIN(url) url FROM \(ti) WHERE tid IN (\(ph)) GROUP BY tid",
-            tids.map { t -> SQLValue? in .string(t) })
+            ints.map { v -> SQLValue? in .int(v) })
         var m: [String: String] = [:]
         for r in rows {
             m[r.isNull("tid") ? "" : r.s("tid")] = r.isNull("url") ? "" : r.s("url")
