@@ -261,6 +261,16 @@ public enum ConnFactory {
         } catch {
             if Task.isCancelled { throw CancellationError() }
             if let db = error as? DbError { throw db }
+            // T03：PSQLError 带 SQLSTATE（如认证失败 28P01/28000、库不存在 3D000）时保留分类，
+            // 不再一律归为连接级；ErrText 据此输出对应文案，isConn 不会把 28/3D000 当连接中断。
+            if let pg = error as? PSQLError, let st = pg.serverInfo?[.sqlState], !st.isEmpty {
+                let nonConn = st.hasPrefix("28") || st == "3D000" || st.hasPrefix("42") ||
+                    st.hasPrefix("22") || st.hasPrefix("23") || st == ErrText.SQLSTATE_QUERY_CANCELED
+                throw DbError(
+                    kind: nonConn ? .semantic : .connection,
+                    message: pg.serverInfo?[.message] ?? ErrText.short(pg),
+                    errorCode: nil, sqlState: st)
+            }
             throw DbError(kind: .connection, message: "PostgreSQL 连接失败: \(ErrText.short(error))")
         }
     }
@@ -456,7 +466,7 @@ public final class MySQLPool {
         // 无网前置：不建连，快速失败
         if !(hasNetwork?() ?? true) {
             OfflineGate.mark(which, ttlMs: 30_000)
-            throw NoNetworkError("无网络连接 — 显示已缓存的本地数据")
+            throw NoNetworkError("无网络连接")
         }
         let ts = timeoutSec ?? s.queryTimeout
         var attempt = 0
@@ -492,11 +502,13 @@ public final class MySQLPool {
                 if error is CancellationError || Task.isCancelled {
                     throw CancellationError()
                 }
-                if error is QueryTimeoutError {
+                // T03：服务端超时/取消（SQLSTATE 57014）归一化为 QueryTimeoutError，不按连接级重试/离线
+                let normalized = ErrText.normalize(error)
+                if normalized is QueryTimeoutError {
                     // 语句超时不重试（Android 语义：作废连接 + 直接抛）；带 lane 名便于归因
                     throw QueryTimeoutError("查询超时 (\(ts)s, \(lane.rawValue) lane) — 可在设置里放宽查询超时")
                 }
-                let connLevel = ErrText.isConn(error)
+                let connLevel = ErrText.isConn(normalized)
                 if !connLevel || attempt >= 2 {
                     if connLevel { OfflineGate.mark(which, ttlMs: 60_000) }
                     throw error
@@ -527,7 +539,7 @@ public final class MySQLPool {
         fut.whenComplete { r in
             switch r {
             case .success(let result): box.succeed(result.rows.map(Self.normRow))
-            case .failure(let e): box.fail(e)
+            case .failure(let e): box.fail(ErrText.normalize(e))
             }
         }
         _ = el.scheduleTask(in: .milliseconds(Int64(timeoutSec) * 1000)) {
@@ -568,7 +580,7 @@ public final class MySQLPool {
         fut.whenComplete { r in
             switch r {
             case .success(let rows): box.succeed(rows.map(Self.normRow))
-            case .failure(let e): box.fail(e)
+            case .failure(let e): box.fail(ErrText.normalize(e))
             }
         }
         _ = el.scheduleTask(in: .milliseconds(Int64(timeoutSec) * 1000)) {
@@ -630,7 +642,7 @@ public final class MySQLPool {
         which: String, settings: MySQLPoolSettings
     ) async -> Result<PingInfo, Error> {
         guard hasNetwork?() ?? true else {
-            return .failure(NoNetworkError("无网络连接 — 显示已缓存的本地数据"))
+            return .failure(NoNetworkError("无网络连接"))
         }
         let conn: PostgresConnection
         do {

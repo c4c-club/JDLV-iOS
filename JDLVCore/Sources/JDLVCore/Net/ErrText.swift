@@ -1,30 +1,70 @@
 import Foundation
 import PostgresNIO
 
-/// 异常分类与用户文案（对齐 Android ErrText.kt）。
-/// 只有 isConn 判定为"连接级"的异常才允许出现"不可达"字样。
-/// T01：仅做 PostgreSQL 编译所需的最小适配；SQLSTATE 分类和文案映射在 T03 完整实现。
+/// 异常分类与用户文案（PG 版，PG-iOS-2026-12-28 T03）。
+///
+/// 依据 PostgreSQL 错误码（SQLSTATE，见 postgres-nio `PSQLError.serverInfo[.sqlState]`）：
+/// - `57014` query_canceled → `QueryTimeoutError` / 超时文案（不是连接中断，不触发本地回退）
+/// - `08xxx` connection exception → 连接中断/不可达（连接级）
+/// - `28P01` / `28000` invalid_authorization_specification / invalid_authorization → 账号或密码错误
+/// - `3D000` invalid_catalog_name → 数据库不存在
+/// - `42P01` undefined_table → 表不存在
+/// - `42703` undefined_column → 列不存在
+/// - `42601` syntax_error → SQL 语法错误（内部错误）
+/// - 其余保留错误摘要；不称本地缓存。
+///
+/// 说明：只读事务拒绝写入（`25006` read_only_sql_transaction）不属于连接级，也不属于上述
+/// 结构类错误，走"其余摘要"分支（用户看到数据库错误 25006：…）；不做本地回退。
 public enum ErrText {
 
-    /// 有明确语义的 MySQL 错误码（历史常量，T03 改为 PG SQLSTATE 语义）
-    static let SEMANTIC_CODES: Set<Int> = [1044, 1045, 1049, 1146, 1054, 1064]
+    // MARK: - SQLSTATE 常量
 
-    /// 消息兜底标记（连接失败类）
-    static let MSG_MARKERS = [
-        "Communications link failure", "Unable to connect",
-        "Connection refused", "Unknown database", "UnknownHost",
-        "Connection reset", "Broken pipe",
-    ]
+    public static let SQLSTATE_QUERY_CANCELED = "57014"
+    public static let SQLSTATE_READ_ONLY_TRANSACTION = "25006"
 
-    /// 连接级异常的类名标记（Swift 侧：NIO 网络错误类型名）
-    static let CONN_TYPE_MARKERS = [
-        "NIOConnectionError", "ChannelError", "NIOSSLError",
-        "ConnectionReset", "BrokenPipe", "UnknownHost", "GetaddrinfoError",
-    ]
+    /// 从错误对象提取 PG SQLSTATE（仅 PSQLError / DbError 带 sqlState）。
+    public static func sqlState(of e: Error) -> String? {
+        if let pg = e as? PSQLError {
+            return pg.serverInfo?[.sqlState]
+        }
+        if let db = e as? DbError {
+            return db.sqlState
+        }
+        return nil
+    }
+
+    /// 服务端错误消息摘要（PSQLError.serverInfo[.message] 或 DbError.message）。
+    static func serverMessage(_ e: Error) -> String? {
+        if let pg = e as? PSQLError {
+            if let m = pg.serverInfo?[.message], !m.isEmpty { return m }
+        }
+        if let db = e as? DbError, !db.message.isEmpty { return db.message }
+        return nil
+    }
+
+    /// PSQLError 的 SQLSTATE 是否表示「语句超时/取消」（57014）。
+    public static func isQueryCanceled(_ e: Error) -> Bool {
+        sqlState(of: e) == SQLSTATE_QUERY_CANCELED
+    }
+
+    // MARK: - 归一化：把 SQLSTATE 57014 转成 QueryTimeoutError
+
+    /// 把服务端超时/取消（SQLSTATE 57014）归一化为 `QueryTimeoutError`，其余错误原样返回。
+    /// 供查询执行层使用：命中 57014 时按超时分支处理（不重试为连接级、不标连接离线、文案走超时提示）。
+    public static func normalize(_ e: Error) -> Error {
+        if let t = e as? QueryTimeoutError { return t }
+        if isQueryCanceled(e) {
+            let msg = serverMessage(e) ?? "canceling statement due to statement timeout"
+            return QueryTimeoutError("查询超时（服务端取消：\(String(msg.prefix(80)))）")
+        }
+        return e
+    }
+
+    // MARK: - 用户文案
 
     public static func of(_ e: Error) -> String {
         if let n = e as? NoNetworkError {
-            return n.message.isBlank ? "无网络连接 — 正在显示本地缓存" : n.message
+            return n.message.isBlank ? "无网络连接" : n.message
         }
         if let t = e as? QueryTimeoutError {
             return t.message.isBlank ? "查询超时（可在 设置 → 数据源 放宽查询超时）" : t.message
@@ -35,73 +75,113 @@ public enum ErrText {
         if let s = e as? SemanticUnavailableError {
             return s.message.isBlank ? "语义模型未导入" : s.message
         }
-        if isConn(e) {
-            return "远程库不可达：\(short(e))"
-        }
-        if let db = e as? DbError {
-            return sqlMsg(db.errorCode, db.sqlState, db.message)
-        }
-        if let pg = e as? PSQLError {
-            if let st = pg.serverInfo?[.sqlState] {
-                return "数据库错误 \(st)：\(String((pg.serverInfo?[.message] ?? "").prefix(60)))"
+        if let st = sqlState(of: e) {
+            switch st {
+            case SQLSTATE_QUERY_CANCELED:
+                // 不经 normalize 直接传进来的 PSQLError：同样走超时文案
+                let m = serverMessage(e) ?? "statement canceled"
+                return "查询超时（服务端取消：\(String(m.prefix(80)))）"
+            case "28P01", "28000":
+                return "账号或密码错误（设置 → 数据源）"
+            case "3D000":
+                return "库名不存在（设置 → 数据源）"
+            case "42P01":
+                return "表不存在（远程库未同步该数据）"
+            case "42703":
+                return "未知列（远程库结构与本版本不一致）"
+            case "42601":
+                return "SQL 语法错误（内部错误，已记录日志）"
+            default:
+                if st.hasPrefix("08") {
+                    return "与数据库通信中断（\(st)）：\(short(e))"
+                }
+                // 其余 SQLSTATE：保留错误摘要（不称本地缓存）
+                return "数据库错误 \(st)：\(shortServer(e))"
             }
-            return "查询失败：\(short(e))"
+        }
+        // DbError 无 sqlState：按 kind 兜底
+        if let db = e as? DbError {
+            if db.kind == .timeout { return "查询超时（可在 设置 → 数据源 放宽查询超时）" }
+            if db.kind == .noNetwork { return "无网络连接" }
+            if db.kind == .connection {
+                return "与数据库通信中断：\(short(e))"
+            }
+            return "数据库错误：\(short(e))"
+        }
+        if isConn(e) {
+            return "与数据库通信中断：\(short(e))"
         }
         return "查询失败：\(short(e))"
     }
 
     public static func short(_ e: Error) -> String {
         let name = String(describing: type(of: e))
-        let msg = String(String(describing: e).prefix(60))
+        let msg = String(String(describing: e).prefix(80))
         var s = "\(name): \(msg)"
         while s.hasSuffix(":") || s.hasSuffix(" ") { s.removeLast() }
         return s
     }
 
-    static func sqlMsg(_ errorCode: Int?, _ sqlState: String?, _ message: String) -> String {
-        if let st = sqlState, st.hasPrefix("08") { return "与数据库通信中断" }
-        switch errorCode {
-        case 1045, 1044: return "账号或密码错误（设置 → 数据源）"
-        case 1049: return "库名不存在（设置 → 数据源）"
-        case 1146: return "表不存在（远程库未同步该数据）"
-        case 1054: return "未知列（远程库结构与本版本不一致）"
-        case 1064: return "SQL 语法错误（内部错误，已记录日志）"
-        default:
-            let m = String(message.prefix(60))
-            return "数据库错误 \(errorCode ?? -1)：\(m)"
+    /// 服务端消息摘要优先（避免把 PSQLError 全结构/密码等无关内容带入 UI 文案）
+    static func shortServer(_ e: Error) -> String {
+        if let m = serverMessage(e) {
+            var s = String(m.prefix(80))
+            while s.hasSuffix(":") || s.hasSuffix(" ") { s.removeLast() }
+            return s
         }
+        return short(e)
     }
 
-    /// "只有连接级才说不可达"
+    // MARK: - 连接级判定（"只有连接级才说不可达"）
+
+    /// 判断错误是否属于「连接级」（可重试一次、可标离线）。SQLSTATE `08xxx` 才算服务端连接异常；
+    /// `57014`（超时/取消）明确不是连接级；`28P01`/`3D000` 等配置/语义错误也不是。
     public static func isConn(_ e: Error) -> Bool {
         if e is QueryTimeoutError { return false }
         if e is NoNetworkError { return false }
         if e is CancellationError { return false }
         if e is SqlPolicy.SqlPolicyViolation { return false }
+        if e is SemanticUnavailableError { return false }
         if let db = e as? DbError {
-            if let st = db.sqlState, st.hasPrefix("08") { return true }
-            if let code = db.errorCode, SEMANTIC_CODES.contains(code) { return false }
-            return db.kind == .connection || hasMarker(db.message)
+            if db.kind == .timeout || db.kind == .noNetwork { return false }
+            if let st = db.sqlState {
+                if st == SQLSTATE_QUERY_CANCELED { return false }
+                if st.hasPrefix("08") { return true }
+                // 28P01/28000/3D000/42xxx/23xxx/22xxx 等明确非连接类
+                if st.hasPrefix("28") || st == "3D000" || st.hasPrefix("42") || st.hasPrefix("22") ||
+                    st.hasPrefix("23") || st == SQLSTATE_READ_ONLY_TRANSACTION { return false }
+            }
+            if db.errorCode == nil && db.kind == .semantic { return false }
+            return db.kind == .connection
         }
         if let pg = e as? PSQLError {
-            if let st = pg.serverInfo?[.sqlState], st.hasPrefix("08") { return true }
-            // 其余 SQLSTATE 分类留待 T03；这里仅把明确的连接层错误码视为连接级
+            if let st = pg.serverInfo?[.sqlState] {
+                if st == SQLSTATE_QUERY_CANCELED { return false }
+                if st.hasPrefix("08") { return true }
+                // 服务端已给出 SQLSTATE 的非 08 类错误属于语义/权限/结构级，不是连接中断
+                return false
+            }
+            // 无 serverInfo：区分连接层错误（网络/握手/连接已关）与语句编码/取消类错误
+            // 无 serverInfo：按 postgres-nio 的 PSQLError.Code 判定（版本 1.29.0 仅有下列静态成员）
             let connCodes: [PSQLError.Code] = [
                 .connectionError, .clientClosedConnection, .serverClosedConnection,
                 .uncleanShutdown, .sslUnsupported, .failedToAddSSLHandler,
                 .receivedUnencryptedDataAfterSSLRequest, .poolClosed,
             ]
             if connCodes.contains(pg.code) { return true }
-            return hasMarker("\(pg)")
+            // queryCancelled / tooManyParameters / 协议解码类等不是连接级
+            return false
         }
         let typeName = String(describing: type(of: e))
         if CONN_TYPE_MARKERS.contains(where: { typeName.contains($0) }) { return true }
-        return hasMarker(String(describing: e))
+        return false
     }
 
-    static func hasMarker(_ msg: String) -> Bool {
-        MSG_MARKERS.contains { msg.range(of: $0, options: .caseInsensitive) != nil }
-    }
+    /// NIO 网络错误类名标记（仅对非 PG 原生错误做兜底；PG 错误已由 SQLSTATE 判定）
+    static let CONN_TYPE_MARKERS = [
+        "NIOConnectionError", "ChannelError", "NIOSSLError",
+        "ConnectionReset", "BrokenPipe", "UnknownHost", "GetaddrinfoError",
+    ]
 }
 
 extension String {

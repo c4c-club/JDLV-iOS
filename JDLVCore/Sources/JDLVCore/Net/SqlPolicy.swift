@@ -107,8 +107,8 @@ public enum SqlPolicy {
         [
             // admin / probe
             reg("admin.ping", #"select 1"#, "probe", "连接探测"),
-            reg("admin.schema", #"select table_name t from information_schema\.tables where table_schema = database\(\)"#, "probe", "结构探测"),
-            reg("admin.columns", #"show columns from .*"#, "probe", "列探测"),
+            reg("admin.schema", #"select relname as t from pg_class c join pg_namespace n on n\.oid = c\.relnamespace where n\.nspname = current_schema\(\) and c\.relkind in \('r','p','v','m'\) order by relname"#, "probe", "结构探测 (含物化视图)"),
+            reg("admin.columns", #"select column_name as name from information_schema\.columns where table_schema = current_schema\(\) and table_name = \? order by ordinal_position"#, "probe", "列探测 (绑定表名)"),
             reg("admin.explain", #"explain select .*"#, "probe", "执行计划估算"),
             reg("admin.tablerows", #"select table_rows from information_schema\.tables where table_schema = database\(\) and table_name = (\?|'.*')"#, "probe", "行数估算"),
             reg("probe.shtimg", #"select url from (sht_)?thread_images where url like 'http%' limit 5"#, "probe", "镜像嗅探 (启动期一次, LIMIT 5)"),

@@ -79,7 +79,8 @@ public enum Db {
         schemaLock.unlock()
     }
 
-    /// 表名集合（SELECT TABLE_NAME t FROM information_schema.tables WHERE TABLE_SCHEMA = DATABASE()）
+    /// 表/视图集合（T03 PG 版）：pg_class + pg_namespace，限定 current_schema()，
+    /// `relkind IN ('r','p','v','m')` 覆盖普通表、分区父表、视图以及物化视图（facet_* / browse_stats / forum_stats）。
     public static func tables(_ which: String) async -> Set<String> {
         guard let set = try? await tablesStrict(which) else { return [] }
         return set
@@ -87,6 +88,7 @@ public enum Db {
 
     /// A10/R10：类型化 schema 探测 —— 「数据源未配置」等错误显式上抛，
     /// 不再吞成空集（诊断路径用；Q 层继续用宽容版 tables/cols 兜底裸表名）。
+    /// T03：PG 查询不依赖 MySQL 的 DATABASE()/information_schema.tables。
     public static func tablesStrict(_ which: String) async throws -> Set<String> {
         schemaLock.lock()
         if let hit = tablesCache[which] {
@@ -96,8 +98,10 @@ public enum Db {
         schemaLock.unlock()
         let rows = try await query(
             which,
-            "SELECT TABLE_NAME t FROM information_schema.tables " +
-                "WHERE TABLE_SCHEMA = DATABASE()")
+            "SELECT relname AS t FROM pg_class c " +
+                "JOIN pg_namespace n ON n.oid = c.relnamespace " +
+                "WHERE n.nspname = current_schema() " +
+                "AND c.relkind IN ('r','p','v','m') ORDER BY relname")
         let set = Set(rows.map { $0.s("t") })
         if !set.isEmpty {
             schemaLock.lock()
@@ -117,7 +121,9 @@ public enum Db {
         return base
     }
 
-    /// 列名集合（SHOW COLUMNS FROM `$table`；表名来自 tableOf，非用户输入）
+    /// 列名集合（T03 PG 版）：information_schema.columns 限定 current_schema() 与 table_name（绑 String），
+    /// 按 ordinal_position 排序。⚠️ 仅用于普通表/视图；物化视图（facet_*/browse_stats/forum_stats）不要调用 `cols`，
+    /// 因为它们没有 information_schema.columns 行（PG 不在其中列出物化视图列）。
     public static func cols(_ which: String, _ table: String) async -> Set<String> {
         guard let set = try? await colsStrict(which, table) else { return [] }
         return set
@@ -132,14 +138,16 @@ public enum Db {
             return hit
         }
         schemaLock.unlock()
-        let rows = try await query(which, "SHOW COLUMNS FROM `\(table)`")
+        let rows = try await query(
+            which,
+            "SELECT column_name AS name FROM information_schema.columns " +
+                "WHERE table_schema = current_schema() AND table_name = ? " +
+                "ORDER BY ordinal_position",
+            [.string(table)])
         var set = Set<String>()
         for r in rows {
-            if let f = r.map["Field"], case .string(let v) = f {
-                set.insert(v)
-            } else if !r.s("Field").isEmpty {
-                set.insert(r.s("Field"))
-            }
+            let name = r.s("name")
+            if !name.isEmpty { set.insert(name) }
         }
         if !set.isEmpty {
             schemaLock.lock()
