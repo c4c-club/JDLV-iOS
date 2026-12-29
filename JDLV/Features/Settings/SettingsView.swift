@@ -710,7 +710,6 @@ struct SettingsView: View {
                 LockCard()
                 BrowseSearchCard()
                 SemanticModelCard()
-                CacheCard()
                 aboutLink
                 Spacer().frame(height: 30)
             }

@@ -144,9 +144,9 @@ enum CdnSelfTest {
                 "jdb", "SELECT id, cover_url FROM movies ORDER BY release_date DESC LIMIT 30")
             let hits = rows.map { $0.s("cover_url") }.filter { $0.contains("/covers/") }
             if hits.count >= n { return Array(hits.prefix(n)) }
-            return hits + Array(repeating: CdnRewrite.fallbackSampleURL, count: n - hits.count)
+            return hits + Array(repeating: CdnSelfTest.fallbackSampleURL, count: n - hits.count)
         } catch {
-            return Array(repeating: CdnRewrite.fallbackSampleURL, count: n)
+            return Array(repeating: CdnSelfTest.fallbackSampleURL, count: n)
         }
     }
 
@@ -201,9 +201,9 @@ enum CdnSelfTest {
             let rows = try await Db.query(
                 "jdb", "SELECT id, cover_url FROM movies ORDER BY release_date DESC LIMIT 30")
             return rows.map { $0.s("cover_url") }
-                .first { $0.contains("/covers/") } ?? CdnRewrite.fallbackSampleURL
+                .first { $0.contains("/covers/") } ?? CdnSelfTest.fallbackSampleURL
         } catch {
-            return CdnRewrite.fallbackSampleURL
+            return CdnSelfTest.fallbackSampleURL
         }
     }
 
