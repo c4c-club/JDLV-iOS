@@ -111,7 +111,7 @@ enum CdnSelfTest {
         let pathSeg: String    // /avatars / /covers / other
         let code: Int          // 0 = 传输层异常
         let ms: Int64
-        let altUsed: Bool
+        let altUsed: Bool      // 兼容保留字段：T10 起恒为 false（无备用域名切换）
         let ok: Bool
         let err: String
 
@@ -136,7 +136,7 @@ enum CdnSelfTest {
         }
     }
 
-    /// jdb 封面样例: 索引序取 30 条, 内存挑含 /covers/ 的前 n 条（img.selftest.movie; 异常 → 兜底样例）
+    /// jdb 封面样例: 索引序取 30 条, 内存挑含 /covers/ 的前 n 条（img.selftest.movie; 异常 → 当前 base_url 兜底样例）
     private static func sampleJdbCovers(_ n: Int) async -> [String] {
         do {
             let rows = try await Db.query(
@@ -173,7 +173,7 @@ enum CdnSelfTest {
     }
 
     /// R7-P5 头像自检: 库内 3 个 avatar_url + 3 个 cover, 逐个 GET,
-    /// 输出 host 维度结果与是否走了备用图床（不含完整 URL）
+    /// 输出 host 维度结果（不含完整 URL；T10 不再走备用图床）
     static func runAvatarCheck() async -> [AvatarProbeResult] {
         var out: [AvatarProbeResult] = []
         for a in await sampleAvatars() {

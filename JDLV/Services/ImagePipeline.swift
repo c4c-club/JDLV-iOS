@@ -24,7 +24,7 @@ struct FetchFailure: Error, CustomStringConvertible {
 }
 
 /// 传输层失败（超时/DNS/连接重置等网络层错误; 404 等 HTTP 状态不算）——
-/// verifiedJdbFetch 据此触发备用图床重试（R7-P5 A2）
+/// T10：verifiedJdbFetch 不切换备用图床；传输失败由上层负缓存/熔断处理
 struct TransportFailure: Error, CustomStringConvertible {
     let message: String
     init(_ message: String) { self.message = message }
@@ -64,7 +64,7 @@ final class FailedURLCache {
  *     → 代理重试一次; 成功后 10 分钟"优先代理"窗口; 代理也不通 → 2 分钟静音,
  *     仅图片加载 respectMute=true, 嗅探不静音）;
  *  ② 每个请求注入 DESKTOP_UA + refererFor(url)（UA+Referer 拦截器）;
- *  ③ jdb 图床: deobfuscateAuto + isImageMagic + 备用图床重试（DecodeVerifyInterceptor
+ *  ③ jdb 图床: deobfuscateAuto + isImageMagic（T10 不再自动重试备用图床）
  *     语义; 回退/早退路径的响应同样过解码/魔数验证 —— ★ S10-P0b 头像 31 连挂根因）;
  *  98t 图床: CdnRewrite.rewrite() 用嗅探到的 shtHost 做 withHost 替换（仅换 host）。
  *
@@ -266,9 +266,9 @@ final class ImagePipeline: ImageLoading {
         negativeCache.clear(CdnRewrite.rewrite(g))
     }
 
-    // MARK: - 网络层（含解码/验证/备用图床）
+    // MARK: - 网络层（含解码/验证）
 
-    /// in-flight 任务体: 拉取 + (jdb) 解码/魔数验证/备用图床重试; 成功即写两级缓存。
+    /// in-flight 任务体: 拉取 + (jdb) 解码/魔数验证; 成功即写两级缓存。
     /// ★ R9: 98t/外部图床先查配方（disabled/冷却跳过；URL 改写；headers 注入）。
     /// original = CdnRewrite.rewrite 之前的原始 URL（★ R9: 配方按原 host 查找 ——
     /// shtHost 嗅探会把 98t 图床 host 换成镜像，换后 host 会全部脱靶；配方命中时
@@ -424,7 +424,7 @@ final class ImagePipeline: ImageLoading {
             if let fb = try await fallback(url: url, kind: kind, respectMute: respectMute, headers: headers) {
                 return fb
             }
-            // R7-P5: 抛 TransportFailure —— verifiedJdbFetch 据此换备用图床
+            // R7-P5/T10: 抛 TransportFailure —— 不切换备用图床
             throw TransportFailure(msg)
         }
     }

@@ -204,7 +204,7 @@ enum ArticlesCopy {
 
 enum ArticleImg {
     /// Img.articleCover：空 → ""；"//" 开头补 https:；其余走 ImgBreaker.url
-    /// （guarded + jdbImgUrl 重写：external/未知路径原样，articles/ 路径自动重写 app 图床）
+    /// （guarded + jdbImgUrl 重写：external/未知路径原样，articles/ 路径按当前 base_url 重写）
     static func articleCover(_ u: String) -> String {
         var s = u.trimmingCharacters(in: .whitespaces)
         if s.isEmpty { return "" }

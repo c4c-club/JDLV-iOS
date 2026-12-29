@@ -4,7 +4,7 @@ import JDLVCore
 // 网络出口与图床（对齐 Android data/CdnRewrite.kt, 700 行）:
 // 1. 代理可选 (图片 CDN HTTP 按 jdb / 98t 图床各自开关), 直连失败自动代理回退;
 // 2. DoH (阿里): 图床域名防污染解析, 失败回退系统 DNS (见 DoHResolver);
-// 3. 防盗链 Referer: jdb 网页图床认 javdb 主站, 98t 图床认论坛主站;
+// 3. 防盗链 Referer: jdb 图床（当前 base_url/历史域）用 javdb Referer, 98t 图床用论坛主站;
 // 4. jdb 图床 base_url 模型（T10）：唯一默认 DEFAULT_IMAGE_BASE_URL；
 //    设置字段 jdbImgHost 存「完整 base_url」（含协议+路径前缀），空 → 默认；
 //    旧值 app/空 → 默认，旧值 web → 一次性迁移 https://c0.jdbstatic.com；自定义 http(s):// 原样保留。
@@ -277,7 +277,7 @@ public enum CdnRewrite {
      *  1) 原始首 4 字节已是图片魔数 → 明文, 原样返回;
      *  2) 否则按毒丸 [d] + 逐字节 XOR d 解码 (解码后长度少 1 字节), 解出魔数 → 返回解码结果;
      *  3) 两者都不中 → 原样交回 (交给上层报错, 不吞)。
-     * 对 app 图床 / 自定义镜像 / articles 路径一律适用 (配合 kindOf 判定);
+     * 对当前 base_url 图床 / 自定义镜像 / articles 路径一律适用 (配合 kindOf 判定);
      * SHT/EXTERNAL 不解码。
      */
     public static func deobfuscateAuto(_ data: Data) -> Data {
@@ -311,7 +311,7 @@ public enum CdnRewrite {
 
     // MARK: - Referer / UA（防盗链, 逐字）
 
-    /// refererFor: jdb 网页图床认 javdb 主站, 98t 图床认论坛主站
+    /// refererFor: jdb 图床（当前 base_url/历史域）用 javdb Referer, 98t 图床用论坛主站
     /// （移植桌面端 server._img_referer; shtMirror 空则兜 sehuatang 主站, 确保尾随 /）
     public static func refererFor(_ url: String) -> String {
         let low = url.lowercased()

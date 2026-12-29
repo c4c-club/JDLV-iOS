@@ -160,11 +160,11 @@ enum SettingsCopy {
     static let jdbImgHostLabel = "图床 base_url"
     static let jdbImgCard = "jdb 图床"
     static let jdbImgDefaultButton = "恢复默认"
-    static let jdbImgDesc = "填写完整 base_url（含 https:// 与图床路径前缀）。留空并保存将恢复默认地址；地址末尾的 / 会自动去掉。"
+    static let jdbImgDesc = "填写完整 base_url（含 https:// 与图床路径前缀）。留空并保存将恢复默认地址；地址末尾的 / 会自动去掉。明文 http:// 仅在开启“允许不安全 HTTP 镜像”时允许。"
     static let jdbMirrorPh = CdnRewrite.DEFAULT_IMAGE_BASE_URL
     static let jdbFixedNote = "jdb 图床返回的混淆字节会自动解码并验证图片格式；失败时只尝试当前 base_url，不自动切换备用域名。"
     static let jdbImgInvalidURL = "输入无效：base_url 需为 https:// 开头的完整地址（开启“允许不安全 HTTP 镜像”时可使用 http://）。"
-    static let jdbImgSelfTestPrefix = "将按当前生效 base_url 探测："
+    static let jdbImgSelfTestPrefix = "将按上方当前生效的 base_url 探测："
     static let selfTestButton = "运行图床自检"
     static let selfTestBusy = "自检中…"
     static let resetCoolingButton = "重置图片冷却"

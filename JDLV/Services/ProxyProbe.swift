@@ -6,7 +6,7 @@ import JDLVCore
 //
 //  与 SettingsDiagnostics.testConnection（DB ping）彻底分离：本组件绝不调用
 //  Db.check / Db.query / Db.reset / bumpData。
-//  - 目标：优先 jdbImgHost（proxyCdnJdb 开）→ shtMirrorHost（proxyCdnSht 开）→
+//  - 目标：优先当前生效 jdb base_url（proxyCdnJdb 开，空=默认）→ shtMirrorHost（proxyCdnSht 开）→
 //    shtMirror；全空 → 「未配置图床地址，无法测试代理」。
 //  - URLSessionConfiguration.ephemeral + connectionProxyDictionary（HTTP/HTTPS 键；
 //    端口为 SOCKS 约定 1080 时另加 SOCKS 键）。

@@ -10,7 +10,7 @@
 //    （actor，测试期间并发查询不会串代理）；结果文案逐字 + 5 层异常链 " ← " 拼接
 //    + 提示表直接追加。
 //  - demo 模式（-JDLV_DEMO 1）：全部诊断按钮返回假结果（"演示模式"标注）。
-//  - 图床自检四条结果行格式化（CdnSelfTest.run 逐字模板）。
+//  - 图床自检结果行格式化（CdnSelfTest.run：当前 base_url 的 jdb + 98t + 外链）。
 //  - 查询缓存清理 / 过期图片清扫（ImagePipeline 磁盘目录 Caches/jdlv_img 同路径实现，
 //    ImagePipeline 内部不可改）。
 //  - SettingsEffects：autoSave 副作用执行器（MainVm autoSave 锁外单消费者对位）——
@@ -218,7 +218,7 @@ enum SettingsDiagnostics {
         return SelfTestLine(text: "\(kind) code=\(codeText) · \(err)", ok: false, failed: true)
     }
 
-    /// 运行自检（IO 内 CdnSelfTest.run 四类各 1 条, 单条失败不拖垮其它类）；
+    /// 运行自检（IO 内 CdnSelfTest.run 三类各 1 条, 单条失败不拖垮其它类）；
     /// demo 模式返回四条假结果（"演示模式"标注）。
     static func runSelfTest() async -> [SelfTestLine] {
         if isDemo {

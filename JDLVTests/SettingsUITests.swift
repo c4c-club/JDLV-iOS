@@ -294,19 +294,19 @@ final class SettingsUITests: XCTestCase {
         XCTAssertNil(SettingsDiagnostics.hintFor("其它错误"))
     }
 
-    // MARK: 11. 图床自检四条结果行（§4.1 模板）
+    // MARK: 11. 图床自检结果行（T11：jdb 当前 base_url + sht + ext）
 
     func testSelfTestLineFormats() {
-        // 成功（jdb 类：label 解码、kb 格式）
-        var l = SettingsDiagnostics.selfTestLine(kind: "app", code: 200, bytes: 46_080,
+        // 成功（jdb 当前 base_url 类：label 解码、kb 格式）
+        var l = SettingsDiagnostics.selfTestLine(kind: "jdb", code: 200, bytes: 46_080,
                                                  decoded: true, ms: 88, err: "")
-        XCTAssertEqual(l.text, "app 200 · 45KB · 解码OK · 88ms")
+        XCTAssertEqual(l.text, "jdb 200 · 45KB · 解码OK · 88ms")
         XCTAssertTrue(l.ok); XCTAssertFalse(l.failed)
 
         // 解码失败 → ✗ + tertiary（非红）
-        l = SettingsDiagnostics.selfTestLine(kind: "web", code: 200, bytes: 500,
+        l = SettingsDiagnostics.selfTestLine(kind: "jdb", code: 200, bytes: 500,
                                              decoded: false, ms: 10, err: "")
-        XCTAssertEqual(l.text, "web 200 · 500B · 解码✗ · 10ms")
+        XCTAssertEqual(l.text, "jdb 200 · 500B · 解码✗ · 10ms")
         XCTAssertFalse(l.ok)
 
         // sht/ext 类 label 图片、ok 需 code==200
@@ -323,9 +323,9 @@ final class SettingsUITests: XCTestCase {
                                              decoded: false, ms: 0, err: "无样例")
         XCTAssertEqual(l.text, "sht code=ERR · 无样例")
         XCTAssertTrue(l.failed)
-        l = SettingsDiagnostics.selfTestLine(kind: "app", code: 0, bytes: 0,
+        l = SettingsDiagnostics.selfTestLine(kind: "jdb", code: 0, bytes: 0,
                                              decoded: false, ms: 0, err: "库内暂无样例")
-        XCTAssertEqual(l.text, "app · 库内暂无样例")
+        XCTAssertEqual(l.text, "jdb · 库内暂无样例")
     }
 
     // MARK: 12. 离线上限解析与格式化（LimitMath）

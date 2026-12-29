@@ -65,8 +65,8 @@ struct JdbImageCard: View {
                 editDebounced { $0.jdbImgHost = normalized }
             }
             SettingsTextButton(title: SettingsCopy.jdbImgDefaultButton) {
-                baseText = ""
-                Task { await store.editNow { $0.jdbImgHost = "" } }
+                baseText = CdnRewrite.DEFAULT_IMAGE_BASE_URL
+                Task { await store.editNow { $0.jdbImgHost = CdnRewrite.DEFAULT_IMAGE_BASE_URL } }
             }
             SettingsNote(text: SettingsCopy.jdbImgDesc, topPad: 4)
             if inputIsInvalid {
