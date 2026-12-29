@@ -185,8 +185,7 @@ struct AppRoot: View {
     // R7 P2：Tab 容器只渲染当前 route（隐藏页不再参与布局/跑图片/滚动监听）；
     // 各 Tab 根页 VM 上提到此 —— 切 Tab 不重建 VM、列表/筛选/导航状态全部保留；
     // 每 Tab 的 path 仍在 Router（返回时二级栈不丢）。
-    @StateObject private var searchVM = SearchVM.makeDefault(
-        isOnline: { !AppServices.shared.offlineJdb })
+    @StateObject private var searchVM = SearchVM.makeDefault()
     @StateObject private var browseVM = BrowseVM()
     @StateObject private var actorsVM = ActorsVM.makeDefault()
     @StateObject private var shtVM = ShtVM()
@@ -228,7 +227,7 @@ struct AppRoot: View {
             }
             // 顶部横幅（内容之上、Tab 内容顶部；离线按库粒度 + 恢复 6s 自消）
             VStack(spacing: 0) {
-                OfflineBanner(offlineJdb: services.offlineJdb, offlineSht: services.offlineSht)
+                OfflineBanner(offline: services.networkOffline)
                 if services.restored {
                     RestoredBanner()
                         .transition(.opacity.combined(with: .move(edge: .top)))
@@ -252,7 +251,7 @@ struct AppRoot: View {
         .environment(\.tabBarInset, 56)
         // A5/R5：进入主界面时把 Core 分库离线标记并入横幅（网络迁移路径之外的增量同步）
         .onAppear {
-            services.syncOfflineFlags(networkOnline: NetworkMonitor.shared.online)
+            services.setNetworkOnline(NetworkMonitor.shared.online)
             // R4 P3：启动区间开始（HomeView 首屏数据到达时 end）
             PerfSignposts.beginLaunchOnce()
             // R7 P2：启动后 10s 主线程卡顿 watchdog（>100ms 停顿计数；到期输出 hitchCount）

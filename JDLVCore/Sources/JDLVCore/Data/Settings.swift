@@ -17,7 +17,7 @@
 //
 //  存储简化（iOS 侧刻意差异，见任务 P6）：Android DataStore 每键一条 → iOS 用
 //  JSONSerialization 把 toStorage() 的 [String: Any] 编码为单个 UserDefaults 键
-//  `jdlv_settings_v1`（JSONRepresentation）。口令键（remote_pass/local_pass/lock_secret）
+//  `jdlv_settings_v1`（JSONRepresentation）。口令键（remote_pass/lock_secret）
 //  由 Store 落盘前剔除、走 Keychain；Core 只提供剔除后的存储视图。
 //
 //  纯 Foundation（禁 UIKit 等其它框架），Linux 可跑单测。
@@ -29,15 +29,8 @@ public struct AppSettings: Equatable {
 
     // MARK: - String 键（33，KS 表；键名与字段名一一对应）
 
-    public var dbSrc: String = "remote"          // 数据源：local / remote
-    public var localHost: String = "127.0.0.1"
-    public var localPort: String = "3306"
-    public var localUser: String = ""            // A-18：旧版预填 root，改空
-    public var localPass: String = ""            // 口令：Store 层走 Keychain
-    public var localJdb: String = "javdb"
-    public var localSht: String = "sehuatang"
     public var remoteHost: String = ""           // R4：默认空，用户在设置里填写；不预置任何内网地址
-    public var remotePort: String = "3306"       // A-26/R4：通用默认 3306
+    public var remotePort: String = "5432"       // PG 默认 5432
     public var remoteUser: String = ""
     public var remotePass: String = ""           // 口令：Store 层走 Keychain
     public var remoteJdb: String = "javdb"
@@ -80,17 +73,13 @@ public struct AppSettings: Equatable {
     public var semCand: Int = 3000               // A-21：旧硬编码 10000
     public var connectTimeout: Int = 8           // A-23：旧死字段已接进持久化；A10/R9：默认对齐 UI 档位 {4,8,15,30}
     public var queryTimeout: Int = 8             // S1：档位 {4,8,15,30}，档位外归一 8
-    public var shadowLimitJdb: Int = 80000       // 0 = 不限；旧哨兵归一 0
-    public var shadowLimitSht: Int = 150000      // 同上
     public var semThreshold: Int = 10            // 语义阈值 ×100（0.10f）
-    public var embCacheMb: Int = 100             // 0 = 不限
     public var viewMode: Int = 0                 // P4：0=小图 1=大图 2=列表；迁移源 big
     public var coverHalf: Int = 0                // 0=右半 1=左半 2=整张
     public var lookupScope: Int = 0              // P8：0=最近 2 万部内 1=全库
     public var searchMode: Int = 1               // P5：0=精确 1=模糊
     /// 远程筛选 taxonomy 最后更新（秒；落盘 Int，上层读 Int64）
     public var taxonomyTs: Int64 = 0
-    public var shadowMode: Int = 1               // S12-P0：0=完整 1=仅索引
     public var homePer: Int = 24                 // S12-P0：档位 {12,18,24,36}，档位外归一 24
 
     // MARK: - Boolean 键（18，KB 表）
@@ -102,18 +91,13 @@ public struct AppSettings: Equatable {
     public var proxyDb: Bool = false             // 数据库 (SOCKS) 代理
     public var proxyCdn: Bool = false            // 图片 CDN (HTTP) 代理；新键迁移源，键保留不删
     public var lockEnabled: Bool = false         // 启动锁总开关
-    public var dbSsl: Bool = true                // A-14：旧 false → true
+    public var dbSsl: Bool = false               // T08：PG 默认不启用 TLS（启用时由 Core 全验证）
     public var newPipeline: Bool = true          // S1：新数据管线总开关
-    public var shadowEnabled: Bool = true        // S3：离线索引开关
-    public var shadowPrefer: Bool = false        // P3：离线优先，默认关
     public var jdbSortAsc: Bool = false          // S11-P2：false=倒序；不纳入 autoSave dbChanged
     public var proxyCdnJdb: Bool = false         // S11-P7：未落盘沿用旧 proxy_cdn
     public var proxyCdnSht: Bool = false         // S11-P7：同上
     public var testImgMode: Bool = false         // S11-P8：测试图片模式（仅 debug 暴露）
     public var allowInsecureHTTP: Bool = false   // R4 S1：明文 HTTP 镜像显式开关（默认 false；开启仅在设置页有红色警告）
-    public var shadowActorIndex: Bool = true     // S13-P3：女优索引开关
-    public var shadowActorLinks: Bool = true     // S13-P3：出演关系开关
-    public var shadowTagIndex: Bool = true       // S14-P7：影片标签索引
 
     public init() {}
 }
@@ -123,8 +107,8 @@ public struct AppSettings: Equatable {
 public extension AppSettings {
     /// String 键（33）
     static let KS: [String] = [
-        "db_src", "local_host", "local_port", "local_user", "local_pass",
-        "local_jdb", "local_sht", "remote_host", "remote_port", "remote_user",
+        
+        "remote_host", "remote_port", "remote_user",
         "remote_pass", "remote_jdb", "remote_sht", "theme_name", "theme_accent",
         "jdb_sort", "actor_sort", "actor_gender", "rd_font_family", "rd_bg_color",
         "rd_fg_color", "rd_alt_a", "rd_alt_b", "proxy_host", "proxy_port",
@@ -136,7 +120,7 @@ public extension AppSettings {
         "per_page", "sht_per", "rd_font_pt", "rd_line_height", "rd_paragraph",
         "home_ttl", "cat_ttl", "filter_ttl", "image_cache_mb", "image_cache_days",
         "sem_cand", "connect_timeout", "query_timeout", "shadow_limit_jdb",
-        "shadow_limit_sht", "sem_threshold", "emb_cache_mb", "view_mode",
+        "sem_threshold", "view_mode",
         "cover_half", "lookup_scope", "search_mode", "taxonomy_ts", "shadow_mode",
         "home_per",
     ]
@@ -159,31 +143,21 @@ public extension AppSettings {
     static let HOME_PER_OPTS: Set<Int> = [12, 18, 24, 36]
 }
 
-// MARK: - 派生 getter（不落盘，B.8；按 dbSrc == "local" 切换 local/remote 组）
+// MARK: - 派生 getter（T08：仅远程字段；不再按 dbSrc 切换本地/远程）
 
 public extension AppSettings {
-    var isLocal: Bool { dbSrc == "local" }
+    var host: String { remoteHost }
+    var port: String { remotePort }
+    var user: String { remoteUser }
+    var pass: String { remotePass }
+    var jdbDb: String { remoteJdb }
+    var shtDb: String { remoteSht }
 
-    var host: String { dbSrc == "local" ? localHost : remoteHost }
-    var port: String { dbSrc == "local" ? localPort : remotePort }
-    var user: String { dbSrc == "local" ? localUser : remoteUser }
-    var pass: String { dbSrc == "local" ? localPass : remotePass }
-    var jdbDb: String { dbSrc == "local" ? localJdb : remoteJdb }
-    var shtDb: String { dbSrc == "local" ? localSht : remoteSht }
-
-    /// 首启引导判定（07 §A2 + A8/R8 加固）：
-    /// remote → host/port/jdb/sht/user/pass 合法（端口可解析且在 1..65535，字段非空）；
-    /// local  → localHost/localPort/jdb/sht/localUser 合法。
-    /// 不再「只看 user/pass 非空」—— 错误默认端口/空库名不放行进生产首页。
+    /// 首启引导判定：远程 host/port/jdb/sht/user/pass 合法。
     var setupRequired: Bool {
-        if dbSrc == "remote" {
-            return remoteUser.isEmpty || remotePass.isEmpty
-                || remoteHost.isEmpty || remoteJdb.isEmpty || remoteSht.isEmpty
-                || !Self.portValid(remotePort)
-        }
-        return localUser.isEmpty
-            || localHost.isEmpty || localJdb.isEmpty || localSht.isEmpty
-            || !Self.portValid(localPort)
+        remoteUser.isEmpty || remotePass.isEmpty
+            || remoteHost.isEmpty || remoteJdb.isEmpty || remoteSht.isEmpty
+            || !Self.portValid(remotePort)
     }
 
     private static func portValid(_ p: String) -> Bool {
@@ -202,8 +176,6 @@ public extension AppSettings {
         if !Self.QUERY_TIMEOUT_OPTS.contains(s.queryTimeout) { s.queryTimeout = 8 }
         if !Self.CONNECT_TIMEOUT_OPTS.contains(s.connectTimeout) { s.connectTimeout = 8 }
         if !Self.HOME_PER_OPTS.contains(s.homePer) { s.homePer = 24 }
-        s.shadowLimitJdb = LimitMath.normalizeStored(s.shadowLimitJdb)
-        s.shadowLimitSht = LimitMath.normalizeStored(s.shadowLimitSht)
         return s
     }
 }
@@ -253,15 +225,10 @@ public extension AppSettings {
         var s = AppSettings()
 
         // 30 KS
-        s.dbSrc = readS(d, "db_src", s.dbSrc)
-        s.localHost = readS(d, "local_host", s.localHost)
-        s.localPort = readS(d, "local_port", s.localPort)
-        s.localUser = readS(d, "local_user", s.localUser)
-        s.localPass = readS(d, "local_pass", s.localPass)
-        s.localJdb = readS(d, "local_jdb", s.localJdb)
-        s.localSht = readS(d, "local_sht", s.localSht)
         s.remoteHost = readS(d, "remote_host", s.remoteHost)
-        s.remotePort = readS(d, "remote_port", s.remotePort)
+        // T08：旧默认 3306 的配置自动升级至 PG 默认 5432；其它手填端口保留。
+        let storedPort = readS(d, "remote_port", s.remotePort)
+        s.remotePort = storedPort == "3306" ? "5432" : storedPort
         s.remoteUser = readS(d, "remote_user", s.remoteUser)
         s.remotePass = readS(d, "remote_pass", s.remotePass)
         s.remoteJdb = readS(d, "remote_jdb", s.remoteJdb)
@@ -301,15 +268,11 @@ public extension AppSettings {
         s.semCand = readI(d, "sem_cand", s.semCand)
         s.connectTimeout = readI(d, "connect_timeout", s.connectTimeout)
         s.queryTimeout = readI(d, "query_timeout", s.queryTimeout)
-        s.shadowLimitJdb = readI(d, "shadow_limit_jdb", s.shadowLimitJdb)
-        s.shadowLimitSht = readI(d, "shadow_limit_sht", s.shadowLimitSht)
         s.semThreshold = readI(d, "sem_threshold", s.semThreshold)
-        s.embCacheMb = readI(d, "emb_cache_mb", s.embCacheMb)
         s.coverHalf = readI(d, "cover_half", s.coverHalf)
         s.lookupScope = readI(d, "lookup_scope", s.lookupScope)
         s.searchMode = readI(d, "search_mode", s.searchMode)
         s.taxonomyTs = Int64(readI(d, "taxonomy_ts", Int(s.taxonomyTs)))
-        s.shadowMode = readI(d, "shadow_mode", s.shadowMode)
         s.homePer = readI(d, "home_per", s.homePer)
 
         // 18 KB + 迁移（B.5 规则 4/5）
@@ -322,14 +285,9 @@ public extension AppSettings {
         s.lockEnabled = readB(d, "lock_enabled", s.lockEnabled)
         s.dbSsl = readB(d, "db_ssl", s.dbSsl)
         s.newPipeline = readB(d, "new_pipeline", s.newPipeline)
-        s.shadowEnabled = readB(d, "shadow_enabled", s.shadowEnabled)
-        s.shadowPrefer = readB(d, "shadow_prefer", s.shadowPrefer)
         s.jdbSortAsc = readB(d, "jdb_sort_asc", s.jdbSortAsc)
         s.testImgMode = readB(d, "test_img_mode", s.testImgMode)
         s.allowInsecureHTTP = readB(d, "allow_insecure_http", s.allowInsecureHTTP)
-        s.shadowActorIndex = readB(d, "shadow_actor_index", s.shadowActorIndex)
-        s.shadowActorLinks = readB(d, "shadow_actor_links", s.shadowActorLinks)
-        s.shadowTagIndex = readB(d, "shadow_tag_index", s.shadowTagIndex)
         // view_mode：未落盘（旧版）按旧 big 布尔换算：big=true → 1（大图），false → 0（小图）
         let rawViewMode = readI(d, "view_mode", -1)
         s.viewMode = rawViewMode >= 0 ? rawViewMode : (s.big ? 1 : 0)
@@ -344,13 +302,6 @@ public extension AppSettings {
     func toStorage() -> [String: Any] {
         var d: [String: Any] = [:]
         // 30 KS
-        d["db_src"] = dbSrc
-        d["local_host"] = localHost
-        d["local_port"] = localPort
-        d["local_user"] = localUser
-        d["local_pass"] = localPass
-        d["local_jdb"] = localJdb
-        d["local_sht"] = localSht
         d["remote_host"] = remoteHost
         d["remote_port"] = remotePort
         d["remote_user"] = remoteUser
@@ -391,16 +342,12 @@ public extension AppSettings {
         d["sem_cand"] = semCand
         d["connect_timeout"] = connectTimeout
         d["query_timeout"] = queryTimeout
-        d["shadow_limit_jdb"] = shadowLimitJdb
-        d["shadow_limit_sht"] = shadowLimitSht
         d["sem_threshold"] = semThreshold
-        d["emb_cache_mb"] = embCacheMb
         d["view_mode"] = viewMode
         d["cover_half"] = coverHalf
         d["lookup_scope"] = lookupScope
         d["search_mode"] = searchMode
         d["taxonomy_ts"] = Int(min(max(taxonomyTs, 0), Int64(Int32.max)))  // 秒级 Int，clamp [0, Int32.max]
-        d["shadow_mode"] = shadowMode
         d["home_per"] = homePer
         // 18 KB
         d["big"] = big
@@ -412,16 +359,11 @@ public extension AppSettings {
         d["lock_enabled"] = lockEnabled
         d["db_ssl"] = dbSsl
         d["new_pipeline"] = newPipeline
-        d["shadow_enabled"] = shadowEnabled
-        d["shadow_prefer"] = shadowPrefer
         d["jdb_sort_asc"] = jdbSortAsc
         d["proxy_cdn_jdb"] = proxyCdnJdb
         d["proxy_cdn_sht"] = proxyCdnSht
         d["test_img_mode"] = testImgMode
         d["allow_insecure_http"] = allowInsecureHTTP
-        d["shadow_actor_index"] = shadowActorIndex
-        d["shadow_actor_links"] = shadowActorLinks
-        d["shadow_tag_index"] = shadowTagIndex
         return d
     }
 

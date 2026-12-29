@@ -607,13 +607,8 @@ final class SearchVM: ObservableObject {
 
     /// footer 本地来源标注（千分位；target<=0 = 不限，C5 逐字）
     var localNoteText: String {
-        let grouped = { (v: Int64) -> String in
-            NumberFormatter.groupedInt(v)
-        }
-        let tail = SearchCopy.localNoteTail
-        if localIdxTotal <= 0 { return "本地索引" + tail }
-        if localIdxTarget <= 0 { return "本地索引已含 \(grouped(localIdxTotal)) 部 (不限)" + tail }
-        return "本地索引已含 \(grouped(localIdxTotal)) / \(grouped(localIdxTarget)) 部" + tail
+        // T08：本地索引已移除，footer 改中性远程来源文案
+        return "远程库结果" + SearchCopy.localNoteTail
     }
 
     // MARK: 已读/收藏集合（LocalStore 接线后续阶段；先留批量查询口）

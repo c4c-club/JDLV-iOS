@@ -65,7 +65,6 @@ enum SettingsCopy {
     static let groupBrowse = "⑤ 浏览与搜索"
     static let groupSemantic = "⑥ 语义搜索模型"
     static let groupCache = "⑦ 缓存"
-    static let groupShadow = "⑦ 离线索引 (离线可浏览/可搜索已索引内容)"
     static let groupAbout = "⑧ 关于"
 
     // MARK: 摘要规则（§1 表逐字模板；onOff = 开/关）
@@ -73,7 +72,7 @@ enum SettingsCopy {
     static func onOff(_ v: Bool) -> String { v ? "开" : "关" }
 
     static func summaryDb(_ s: AppSettings) -> String {
-        "数据源 · \(s.dbSrc) · \(s.host):\(s.port)"
+        "PostgreSQL 远程库 · \(s.host):\(s.port)"
     }
 
     static func summaryProxy(_ s: AppSettings) -> String {
@@ -109,17 +108,10 @@ enum SettingsCopy {
         "图片缓存 \(s.imageCacheMb) MB · 过期 \(s.imageCacheDays > 0 ? "\(s.imageCacheDays) 天" : "不过期")"
     }
 
-    /// shadow 卡摘要读权威值 view（B04 修复）
-    static func summaryShadow(_ s: AppSettings) -> String {
-        guard s.shadowEnabled else { return "未启用" }
-        return "\(s.shadowMode == 1 ? "仅索引" : "完整影子") · 影片 \(LimitMath.format(s.shadowLimitJdb)) / 帖子 \(LimitMath.format(s.shadowLimitSht)) · 女优 \(onOff(s.shadowActorIndex))"
-    }
-
-    static let summaryAbout = "JDLV Mobile · 远程库只读浏览客户端"
+    static let summaryAbout = "JDLV Mobile · PostgreSQL 远程库只读浏览客户端"
 
     // MARK: ① 数据源（§2 逐字）
 
-    static let dsLabelSource = "当前数据源"
     static let dsLabelHost = "主机"
     static let dsLabelPort = "端口"
     static let dsLabelUser = "用户"
@@ -127,8 +119,7 @@ enum SettingsCopy {
     static let dsLabelJdbDb = "jdb 库名"
     static let dsLabelShtDb = "98t 库名"
     static let dsPhHost = "IP / 主机名"
-    static let dsPhPortLocal = "3306"
-    static let dsPhPortRemote = "3306"
+    static let dsPhPortRemote = "5432"
     static let dsPhUser = "用户名"
     static let dsPhPass = "密码"
     static let dsPhJdb = "javdb"
@@ -140,11 +131,8 @@ enum SettingsCopy {
     static let allowInsecureHTTPLabel = "允许不安全 HTTP 镜像"
     static let allowInsecureHTTPHint = "仅当镜像站不支持 HTTPS 时开启；明文传输可被窃听/篡改"
     static let allowInsecureHTTPWarning = "⚠ 已允许明文 HTTP：图片流量未加密，可能被中间人窃听或篡改，风险自担。"
-    static let dsTlsLabel = "数据库 TLS (useSSL)"
-    static let dsTlsDesc = "服务器需开启 TLS。注意: 自签名证书会跳过证书校验 —— 可防被动嗅探, 防不住主动中间人; 局域网可信环境可关闭"
-    static let dsEditingOtherHint = "正在编辑另一数据源 (不影响当前连接)"
-    static let dsEditOther = "编辑另一数据源…"
-    static let dsBackCurrent = "返回当前数据源"
+    static let dsTlsLabel = "数据库 TLS (PostgreSQL)"
+    static let dsTlsDesc = "可选；启用时由服务器证书全验证。默认关闭（仅在可信网络直接连接）"
     static let dsTestIsolationNote = "测试连接直接使用上方当前填写的值（含未保存的编辑），不影响运行中的连接；正式生效仍需保存。"
     static let dsTestButton = "测试连接"
     static let dsTestingText = "测试中…"
@@ -244,8 +232,6 @@ enum SettingsCopy {
     static let lookupScopeLabel = "反查范围"
     static let lookupScope0 = "最近 2 万部内 (快)"
     static let lookupScope1 = "全库 (慢, 10s 级)"
-    static let shadowPreferLabel = "离线优先 (影子库优先)"
-    static let shadowPreferDesc = "开启后列表优先用本地索引, 在线也显示'本地缓存 · 可能过期'; 默认关"
     static let searchModeLabel = "搜索匹配"
     static let searchMode0 = "精确"
     static let searchMode1 = "模糊 (推荐)"
@@ -287,14 +273,7 @@ enum SettingsCopy {
     static let semThreshold5 = "0.05 (宽松)"
     static let semThreshold10 = "0.10 (推荐)"
     static let semThreshold20 = "0.20 (严格)"
-    static let embCacheLabel = "向量缓存容量 (改后立即生效)"
-    static func embInfoLine(_ n: Int, bytes: Int64) -> String {
-        "本地已缓存 \(n) 条向量 · \(String(format: "%.1f", Double(bytes) / 1_048_576.0)) MB"
-    }
-    static let embInfoLoading = "…"
-    static let embClearButton = "清空向量缓存"
-    static let embClearedInfo = "已清空 (下次语义搜索重新拉取)"
-    static let embClearToast = "✓ 向量缓存已清空"
+    // T08：向量缓存/容量 UI 文案已移除（T12 同步 EmbStore）
 
     // MARK: ⑦ 缓存（§10 逐字）
 
@@ -311,122 +290,12 @@ enum SettingsCopy {
         n > 0 ? "✓ 已清理 \(n) 张过期图片" : "没有过期图片"
     }
 
-    // MARK: ⑦ 离线索引（§11 逐字）
-
-    static let shadowEnabledLabel = "启用离线索引 (前台空闲自动预热)"
-    static let shadowEnabledDesc = "在 WiFi 下分批拉取数据到本地 SQLite; 离线时浏览/搜索用本地数据兜底"
-    static let shadowModeLabel = "索引模式"
-    static let shadowMode1 = "仅索引 (省空间/推荐)"
-    static let shadowMode0 = "完整影子 (旧)"
-    static let shadowLimitJdbLabel = "jdb 容量 (部)"
-    static let shadowLimitShtLabel = "98t 容量 (帖)"
-    static let editLimitButtonText = "修改"
-    static let shadowActorLabel = "索引女优与出演关系"
-    static let shadowActorDesc = "关闭后预热只拉影片/帖子, 女优页与出演反查离线不可用"
-    static let shadowTagLabel = "索引影片标签（离线标签筛选）"
-    static let shadowTagDesc = "预热时顺带拉取影片↔标签关系; 关闭后离线选标签提示\"需联网\""
-    static func tagEstimateText(limitJdb: Int) -> (text: String, warn: Bool) {
-        let tagRows = limitJdb > 0 ? Double(limitJdb) * 5.7 : 1_008_039.0 * 5.7
-        let tagMb = tagRows / 1000.0 * 0.04
-        let warn = limitJdb <= 0 || limitJdb > 200_000
-        var text = "标签索引预估: +\(String(format: "%.0f", tagMb)) MB (实测约 5.7 标签/片 · 0.04MB/千行)"
-        if warn { text += " ⚠ 目标较大, 请确认设备空间" }
-        return (text, warn)
-    }
-    /// 预估体积长文案（§11.3 逐字拼接）
-    static func estimateText(limitJdb: Int, limitSht: Int, actorIndex: Bool) -> String {
-        func estMb(_ l: Int) -> String? {
-            guard l > 0 else { return nil }
-            return String(format: "%.1f", 0.21 * Double(l) / 1000.0) + " MB"
-        }
-        let estA = estMb(limitJdb)
-        let estB = estMb(limitSht)
-        let estAll: String? = {
-            guard let a = estA, let b = estB,
-                  let av = Double(a.dropLast(3)), let bv = Double(b.dropLast(3)) else { return nil }
-            return String(format: "%.1f", av + bv) + " MB"
-        }()
-        var text = "预估体积: 影片 \(estA ?? "不限") + 帖子 \(estB ?? "不限")"
-        text += estAll != nil ? " ≈ \(estAll!)" : " ≈ 按实际行数"
-        text += " (0.21 MB/千条); "
-        if estAll == nil {
-            text += "全量索引(影片/帖子各约 136MB)另女优约 19MB + 出演关系 30–40MB, 合计约 320–400MB; "
-        }
-        text += actorIndex ? "女优约 19MB (91,745 人), 出演关系按已索引影片数约 4–40MB"
-                           : "女优/出演关系未启用"
-        return text
-    }
-    static let usagePendingText = "实际占用: 统计中…"
-    static func usageText(idxMb: Double, detailMb: Double) -> String {
-        "实际占用(含 WAL): idx.db \(String(format: "%.1f", idxMb)) MB · 详情缓存 \(String(format: "%.1f", detailMb)) MB"
-    }
-    static let recalcButton = "重新统计"
-    static let recalcBusyText = "统计中…"
-    static func indexedLine(movies: Int64, threads: Int64, actors: Int64,
-                            actorTotal: Int64, limitJdb: Int, limitSht: Int) -> String {
-        func fmt(_ v: Int64) -> String { grouped(v) }
-        var text = "已索引: 影片 \(fmt(movies)) / \(LimitMath.format(limitJdb)) · 帖子 \(fmt(threads)) / \(LimitMath.format(limitSht)) · 女优 \(fmt(actors)) / \(actorTotal > 0 ? fmt(actorTotal) : "—")"
-        if movies < 10_000 { text += "  (本地检索暂未启用)" }
-        return text
-    }
-    static func etaText(_ etaSec: Int64) -> String {
-        guard etaSec > 0 else { return "" }
-        let m = etaSec / 60
-        return m >= 1 ? "预计 \(m) 分 \(etaSec % 60) 秒" : "预计 \(etaSec) 秒"
-    }
-    static func roundLine(phase: String, speed: Int, eta: String, note: String) -> String {
-        "本轮: \(phase.isEmpty ? "idle" : phase) · \(speed) 条/分 \(eta) · \(note)"
-    }
-    static func lastNextLine(last: Int64, next: Int64) -> String {
-        let l = last > 0 ? Fmt.fmtTime(last) : "—"
-        let n = next > 0 && next != Int64.max ? Fmt.fmtTime(next) : "—"
-        return "上次: \(l) · 下次自动: \(n)"
-    }
-    static func errorLine(_ e: String) -> String { "错误: \(e)" }
-    static let rebuildTitle = "重建索引?"
-    static func rebuildBody(lj: Int, ls: Int) -> String {
-        "将清空本地索引并按当前上限 (\(LimitMath.format(lj)) / \(LimitMath.format(ls))) 重新预热; 详情缓存与收藏不受影响。"
-    }
-    static let rebuildConfirmButton = "重建"
-    static let rebuildStartToast = "开始重建索引… (清空后重新预热)"
-    static let rebuildStartedToast = "✓ 索引重建已启动 (后台预热中)"
-    static let clearTitle = "清理离线索引?"
-    static let clearBody = "将删除全部本地索引与详情缓存 (收藏/阅读进度不受影响); 离线浏览/搜索将不可用, 需重新预热。"
-    static let clearConfirmButton = "清理"
-    static let clearDoneToast = "✓ 离线索引已清理"
-    static let limitDialogTitleJdb = "jdb 索引上限 (部)"
-    static let limitDialogTitleSht = "98t 索引上限 (帖)"
-    static let limitUnitWan = "万"
-    static let limitUnitCount = "条"
-    static let limitUnlimitedChip = "不限 (0)"
-    static func limitIndexedCount(_ n: Int64) -> String { "当前已索引 \(grouped(n))" }
-    static func limitRealtimeLine(n: Int64?, est: String, avail: String) -> String {
-        let v = n == nil || n! <= 0 ? "不限" : grouped(n!)
-        return "= \(v) 条 · \(est) · \(avail)"
-    }
-    static func limitEstText(n: Int64?) -> String {
-        guard let n else { return "输入条数" }
-        if n <= 0 { return "不限 · 按实际行数 (全库约 136MB)" }
-        return "预估 \(String(format: "%.1f", 0.21 * Double(n) / 1000.0)) MB"
-    }
-    static let limitWarnText = "⚠ 全量索引约 320–400MB (影片+帖子+女优+出演关系), 请确认设备空间"
-    static let limitInvalidText = "请输入 0 – 5,000,000 (0 = 不限)"
-    static func limitTrimPreview(_ cut: Int64) -> String {
-        "改小将裁剪多余 \(grouped(cut)) 条索引 (保留最新)"
-    }
-    static let trimConfirmTitle = "确认裁剪索引?"
-    static func trimConfirmBody(current: Int64, keep: Int64) -> String {
-        "将删除多余 \(grouped(current - keep)) 条索引 (按发布日期从旧到新裁剪，保留最新 \(grouped(keep)) 条), 不可恢复。"
-    }
-    static let trimConfirmButton = "确认裁剪"
-    static let okButtonText = "确定"
-
     // MARK: ⑧ 关于（§12 逐字）
 
     static func aboutVersion(_ ver: String) -> String {
         "JDLV Mobile v\(ver) · 远程库只读浏览客户端"
     }
-    static let aboutDesc = "与桌面端共用远程 MySQL; 数据源配置仅保存在本机"
+    static let aboutDesc = "PostgreSQL 远程库只读客户端; 连接配置仅保存在本机"
     static let testImgLabel = "测试图片模式（调试）"
     static let testImgDesc = "开启后所有图片显示为本地生成的彩色测试块；仅用于截图/演示，正式使用请关闭"
     static let testImgOnToast = "✓ 测试图片模式已开启"
@@ -434,6 +303,7 @@ enum SettingsCopy {
 
     // MARK: 千分位（%,d 对位；与 LimitMath 内部一致）
 
+    // T08：保留 groupSeparator 供缓存/统计等普通 UI 使用
     static func grouped(_ v: Int64) -> String {
         let s = String(v)
         var out = ""
@@ -848,7 +718,6 @@ struct SettingsView: View {
                 BrowseSearchCard()
                 SemanticModelCard()
                 CacheCard()
-                OfflineIndexCard()
                 aboutLink
                 Spacer().frame(height: 30)
             }
@@ -868,7 +737,6 @@ struct SettingsView: View {
         .background(theme.bg0.ignoresSafeArea())
         .accessibilityIdentifier("settings_page")
         .onAppear {
-            SettingsIndexHub.shared.box.update(s)
             // A1/R1：CdnRewrite.settingsProvider 改由 AppBootstrap 启动时一次性注入，
             // 不再依赖 SettingsView.onAppear（首启门禁前 SettingsView 根本不存在）。
         }

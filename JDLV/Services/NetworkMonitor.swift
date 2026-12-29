@@ -62,15 +62,15 @@ final class NetworkMonitor: ObservableObject {
         AppBootstrap.network.set(isOnline)
         guard was != isOnline else {
             // 首次/未变化：仅同步横幅与网络盒
-            AppServices.shared.syncOfflineFlags(networkOnline: isOnline)
+            AppServices.shared.setNetworkOnline(isOnline)
             return
         }
         if isOnline {
             // 恢复：清 Core 离线标记 → 横幅复位 + 恢复横幅 6s 自消 + bumpNet
-            AppServices.shared.syncOfflineFlags(networkOnline: true)
+            AppServices.shared.setNetworkOnline(true)
             store.bumpNet()
         } else {
-            AppServices.shared.syncOfflineFlags(networkOnline: false)
+            AppServices.shared.setNetworkOnline(false)
         }
     }
 }

@@ -6,11 +6,11 @@ import JDLVCore
 //  AppServices.swift —— App 壳全局状态（07 A5：横幅与 Toast；MainVm.showToast 对位）。
 //
 //  - toast：全局单一 Toast 通道（showSnackbar Short ≈ 2s 后 clearToast）。
-//  - offlineJdb / offlineSht：离线横幅按库粒度（javdb / 98t 拼接，不是全局开关）。
+//  - networkOffline：仅网络不可达提示（T08 已移除 Core 离线软标记）。
 //  - restored：恢复横幅（离线→在线后只提示不自动重拉），showRestored() 里 6 秒
 //    Task.sleep 自消（07 A5 / 10 §0.1：显示 6000ms，不触发列表自动重拉）。
 //
-//  P8 只建状态与驱动；离线判定/netEpoch 联动（SettingsStore.bumpNet）在 P9 数据层接入。
+//  P8 只建状态与驱动；离线提示仅依据网络连通状态，不驱动本地缓存数据源。
 //
 
 @MainActor
@@ -19,10 +19,8 @@ final class AppServices: ObservableObject {
 
     /// 全局 Toast（VM 侧 showToast 写入，页面无需订阅）
     @Published var toast: String?
-    /// javdb 库离线（横幅分段一；T07：仅由网络状态驱动，不再读 Core 离线标记）
-    @Published var offlineJdb = false
-    /// 98t 库离线（横幅分段二）
-    @Published var offlineSht = false
+    /// 网络离线标记（T08：只反映网络可达性；不再区分本地缓存/影子库数据源）
+    @Published var networkOffline = false
     /// 离线→在线恢复横幅可见（6 秒自消）
     @Published var restored = false
 
@@ -31,35 +29,13 @@ final class AppServices: ObservableObject {
 
     private init() {}
 
-    // MARK: offlineLabel（按库拼接；都离线 → "javdb · 98t"）
+    // MARK: 离线提示（仅网络状态；不再有本地数据源回退）
 
-    var offlineLabel: String {
-        var parts: [String] = []
-        if offlineJdb { parts.append("javdb") }
-        if offlineSht { parts.append("98t") }
-        return parts.joined(separator: " · ")
-    }
-
-    // MARK: 离线合并（A5/R5）
-
-    /// 直接写横幅标志（NetworkMonitor 迁移路径用）
-    func setOffline(jdb: Bool, sht: Bool) {
-        offlineJdb = jdb
-        offlineSht = sht
-    }
-
-    /// 合并入口：网络不可用（全局）→ 两库横幅；
-    /// 之前有任一库离线、现在全部恢复 → showRestored()。
-    /// T07：Core 离线软标记已移除，不再读取 Db.offline*。
-    func syncOfflineFlags(networkOnline: Bool) {
-        let jdb = !networkOnline
-        let sht = !networkOnline
-        let wasAny = offlineJdb || offlineSht
-        offlineJdb = jdb
-        offlineSht = sht
-        if wasAny && !jdb && !sht {
-            showRestored()
-        }
+    /// 更新网络不可达横幅；离线→在线切换时调用 showRestored()（恢复横幅 6s 自消）
+    func setNetworkOnline(_ online: Bool) {
+        let wasOffline = networkOffline
+        networkOffline = !online
+        if wasOffline && online { showRestored() }
     }
 
     // MARK: Toast

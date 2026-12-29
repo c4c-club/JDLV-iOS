@@ -77,7 +77,7 @@ enum ActorsCopy {
     static let genderLabel = "性别"
     static let sortLabel = "排序"
     /// 空/错态（ListScaffold 与 header 内状态块同文）
-    static let emptyText = "远程库暂无女优数据 (离线时显示本地索引)"
+    static let emptyText = "远程库暂无女优数据"
 }
 
 // MARK: - ActorsVM（14 A.3）

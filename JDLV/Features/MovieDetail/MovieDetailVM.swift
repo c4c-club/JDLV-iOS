@@ -275,7 +275,7 @@ enum MovieDetailCopy {
     }
     static let magnetsEmptyRemote = "远程库暂无该影片的磁力数据"
     /// derived 含「离线」时空态文案
-    static let magnetsEmptyOffline = "离线暂无磁力，联网后自动补全"
+    static let magnetsEmptyOffline = "远程库暂无磁力数据，请检查网络后重试"
     /// 角标后缀：{fmtSize}{ · 中字 若 cnsub}
     static let magnetCnsubSuffix = " · 中字"
     /// 次行 files_count>0 时追加（take(46) 后直接 join，中间无空格）
@@ -463,10 +463,10 @@ final class MovieDetailVM: ObservableObject {
         relatedArticles = rows
     }
 
-    /// 影子兜底在线回填封面：derived 含「本地缓存」且未回填 → Q.movieCovers([mid]) 回填
+    /// 影子兜底已移除（T08）：不依据本地缓存 derived 回填封面
     private func backfillCoverIfNeeded(rid: Int) async {
         guard rid == reqId, !covBackfilled, let m = movie else { return }
-        guard m.s("derived").contains("本地缓存") else { return }
+        guard m.s("derived").contains("远程库缺失封面") else { return }
         let mid = m.s("id")
         guard !mid.isEmpty else { return }
         let covs = await source.movieCovers(ids: [mid])

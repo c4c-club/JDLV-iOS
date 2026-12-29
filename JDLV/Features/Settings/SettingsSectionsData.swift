@@ -23,15 +23,8 @@ struct DataSourceCard: View {
     @Environment(\.appTheme) private var theme
 
     @State private var loaded = false
-    @State private var editingOther = false
 
     // 两侧字段草稿（输入即时回显；落盘走 store.edit 变换链）
-    @State private var localHost = ""
-    @State private var localPort = ""
-    @State private var localUser = ""
-    @State private var localPass = ""
-    @State private var localJdb = ""
-    @State private var localSht = ""
     @State private var remoteHost = ""
     @State private var remotePort = ""
     @State private var remoteUser = ""
@@ -45,14 +38,6 @@ struct DataSourceCard: View {
     @State private var testing = false
     @State private var testResult = ""
 
-    /// 当前 ConnFields 显示侧：编辑另一数据源时显示另一侧
-    private var curSide: String {
-        if editingOther {
-            return store.settings.dbSrc == "remote" ? "local" : "remote"
-        }
-        return store.settings.dbSrc
-    }
-
     var body: some View {
         let s = store.settings
         SettingsGroupCard(
@@ -61,27 +46,13 @@ struct DataSourceCard: View {
             defaultExpanded: firstRun || s.user.isEmpty,   // 唯一自动展开例外（§0.3）
             summary: SettingsCopy.summaryDb(s),
         ) {
-            SettingsSegmented(label: SettingsCopy.dsLabelSource,
-                              options: [("本地库", "local"), ("远程库", "remote")],
-                              current: s.dbSrc) { v in
-                selectSource(v)
-            }
-
-            connFields(curSide)
+            connFields()
 
             // A7/R7：口令读取失败显式提示（绝不静默当空口令连库）
             if store.secretReadFailed {
                 SettingsNote(text: "口令读取失败：\(store.secretReadMessage) — 请重新输入口令",
                              topPad: 4, color: .red)
                     .accessibilityIdentifier("settings_secret_read_failed")
-            }
-
-            if editingOther {
-                SettingsNote(text: SettingsCopy.dsEditingOtherHint, topPad: 2)
-            }
-            SettingsTextButton(title: editingOther ? SettingsCopy.dsBackCurrent
-                                                   : SettingsCopy.dsEditOther) {
-                editingOther.toggle()
             }
 
             AppSwitchRow(label: SettingsCopy.dsTlsLabel,
@@ -141,41 +112,39 @@ struct DataSourceCard: View {
          DropdownOption(label: "30 秒", value: "30")]
     }
 
-    // MARK: ConnFields（§2：主机/端口/用户/密码/jdb 库名/98t 库名 × local/remote）
+    // MARK: ConnFields（T08：仅远程连接字段；本地数据源已移除）
 
     @ViewBuilder
-    private func connFields(_ side: String) -> some View {
-        let isLocal = side == "local"
+    private func connFields() -> some View {
         SettingsLabeledRow(label: SettingsCopy.dsLabelHost) {
-            CompactField(text: isLocal ? $localHost : $remoteHost,
+            CompactField(text: $remoteHost,
                          placeholder: SettingsCopy.dsPhHost,
-                         id: isLocal ? "dsfield_local_host" : "dsfield_remote_host") { v in
-                editDebounced { if isLocal { $0.localHost = v } else { $0.remoteHost = v } }
+                         id: "dsfield_remote_host") { v in
+                editDebounced { $0.remoteHost = v }
             }
         }
         SettingsLabeledRow(label: SettingsCopy.dsLabelPort) {
-            CompactField(text: isLocal ? $localPort : $remotePort,
-                         placeholder: isLocal ? SettingsCopy.dsPhPortLocal : SettingsCopy.dsPhPortRemote,
+            CompactField(text: $remotePort,
+                         placeholder: SettingsCopy.dsPhPortRemote,
                          keyboard: .numberPad,
-                         id: isLocal ? "dsfield_local_port" : "dsfield_remote_port") { v in
-                editDebounced { if isLocal { $0.localPort = v } else { $0.remotePort = v } }
+                         id: "dsfield_remote_port") { v in
+                editDebounced { $0.remotePort = v }
             }
         }
         SettingsLabeledRow(label: SettingsCopy.dsLabelUser) {
-            CompactField(text: isLocal ? $localUser : $remoteUser,
+            CompactField(text: $remoteUser,
                          placeholder: SettingsCopy.dsPhUser,
-                         id: isLocal ? "dsfield_local_user" : "dsfield_remote_user") { v in
-                editDebounced { if isLocal { $0.localUser = v } else { $0.remoteUser = v } }
+                         id: "dsfield_remote_user") { v in
+                editDebounced { $0.remoteUser = v }
             }
         }
         SettingsLabeledRow(label: SettingsCopy.dsLabelPass) {
-            CompactField(text: isLocal ? $localPass : $remotePass,
+            CompactField(text: $remotePass,
                          placeholder: SettingsCopy.dsPhPass,
                          secure: true,
                          showPlain: showPlain,
                          trailingTitle: showPlain ? SettingsCopy.dsHide : SettingsCopy.dsPlain,
                          onTrailing: {
-                             // R4：明文需生物识别/设备密码；通过后 10 秒自动收回
                              Task {
                                  guard await BiometricGate.authenticate(reason: "查看数据库口令") else { return }
                                  showPlain = true
@@ -186,22 +155,22 @@ struct DataSourceCard: View {
                                  }
                              }
                          },
-                         id: isLocal ? "dsfield_local_pass" : "dsfield_remote_pass") { v in
-                editDebounced { if isLocal { $0.localPass = v } else { $0.remotePass = v } }
+                         id: "dsfield_remote_pass") { v in
+                editDebounced { $0.remotePass = v }
             }
         }
         SettingsLabeledRow(label: SettingsCopy.dsLabelJdbDb) {
-            CompactField(text: isLocal ? $localJdb : $remoteJdb,
+            CompactField(text: $remoteJdb,
                          placeholder: SettingsCopy.dsPhJdb,
-                         id: isLocal ? "dsfield_local_jdb" : "dsfield_remote_jdb") { v in
-                editDebounced { if isLocal { $0.localJdb = v } else { $0.remoteJdb = v } }
+                         id: "dsfield_remote_jdb") { v in
+                editDebounced { $0.remoteJdb = v }
             }
         }
         SettingsLabeledRow(label: SettingsCopy.dsLabelShtDb) {
-            CompactField(text: isLocal ? $localSht : $remoteSht,
+            CompactField(text: $remoteSht,
                          placeholder: SettingsCopy.dsPhSht,
-                         id: isLocal ? "dsfield_local_sht" : "dsfield_remote_sht") { v in
-                editDebounced { if isLocal { $0.localSht = v } else { $0.remoteSht = v } }
+                         id: "dsfield_remote_sht") { v in
+                editDebounced { $0.remoteSht = v }
             }
         }
     }
@@ -209,12 +178,6 @@ struct DataSourceCard: View {
     // MARK: 草稿与写通道
 
     private func loadDraft(_ s: AppSettings) {
-        localHost = s.localHost
-        localPort = s.localPort
-        localUser = s.localUser
-        localPass = s.localPass
-        localJdb = s.localJdb
-        localSht = s.localSht
         remoteHost = s.remoteHost
         remotePort = s.remotePort
         remoteUser = s.remoteUser
@@ -231,11 +194,6 @@ struct DataSourceCard: View {
         Task { await store.editNow(t) }
     }
 
-    private func selectSource(_ v: String) {
-        editingOther = false
-        editNow { $0.dbSrc = v }
-    }
-
     // MARK: 测试连接（§13；成功 → clearOffline + Db.reset + bumpData + Toast）
 
     private func runTest() {
@@ -245,19 +203,12 @@ struct DataSourceCard: View {
             // A4/R4：先把 800ms 防抖链落盘，再用「卡片草稿 ∪ 落盘值」显式测试
             await store.flushPendingEdits()
             var draft = store.settings
-            draft.localHost = localHost
-            draft.localPort = localPort
-            draft.localUser = localUser
-            draft.localPass = localPass
-            draft.localJdb = localJdb
-            draft.localSht = localSht
             draft.remoteHost = remoteHost
             draft.remotePort = remotePort
             draft.remoteUser = remoteUser
             draft.remotePass = remotePass
             draft.remoteJdb = remoteJdb
             draft.remoteSht = remoteSht
-            draft.dbSrc = curSide
             let r = await SettingsDiagnostics.testConnection(draft)
             testing = false
             testResult = r

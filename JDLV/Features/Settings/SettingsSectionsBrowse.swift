@@ -48,11 +48,6 @@ struct BrowseSearchCard: View {
                                 current: "\(s.lookupScope)") { v in
                 selectInt(v) { $0.lookupScope = $1 }
             }
-            AppSwitchRow(label: SettingsCopy.shadowPreferLabel,
-                         checked: s.shadowPrefer,
-                         hint: SettingsCopy.shadowPreferDesc) { v in
-                editNow { $0.shadowPrefer = v }
-            }
             SettingsDropdownRow(label: SettingsCopy.searchModeLabel,
                                 options: [
                                         DropdownOption(label: SettingsCopy.searchMode0, value: "0"), DropdownOption(label: SettingsCopy.searchMode1, value: "1")],
@@ -194,8 +189,6 @@ struct SemanticModelCard: View {
     @State private var busy = false
     @State private var resultText = ""
     @State private var advanced = false
-    @State private var embInfo = SettingsCopy.embInfoLoading
-    @State private var confirmClearEmbs = false
 
     var body: some View {
         let s = store.settings
@@ -240,22 +233,7 @@ struct SemanticModelCard: View {
                         store.updateSettings { $0.semThreshold = n }
                     }
                 }
-                // emb_cache_mb：autoSave 通道 + 立即更新 EmbStore（S15-14）
-                SettingsDropdownRow(label: SettingsCopy.embCacheLabel,
-                                    options: [
-                                        DropdownOption(label: "50 MB", value: "50"), DropdownOption(label: "100 MB", value: "100"), DropdownOption(label: "200 MB", value: "200"), DropdownOption(label: "不限", value: "0")],
-                                    current: "\(s.embCacheMb)") { v in
-                    if let n = Int(v) {
-                        Task {
-                            _ = await store.autoSave { $0.embCacheMb = n }
-                            SettingsIndexHub.shared.applyEmbBudget(mb: n)
-                        }
-                    }
-                }
-                AppText(embInfo, lvl: .meta, color: theme.text2)
-                SettingsActionButton(title: SettingsCopy.embClearButton) {
-                    confirmClearEmbs = true
-                }
+                // T08：已删除向量缓存容量下拉与清空按钮（EmbStore 清理由 T12 一并移除）
             }
         }
         .fileImporter(isPresented: $showModelPicker,
@@ -268,19 +246,9 @@ struct SemanticModelCard: View {
                       allowsMultipleSelection: false) { result in
             tokPick = try? result.get().first
         }
-        .alert("清空向量缓存?", isPresented: $confirmClearEmbs) {
-            Button(SettingsCopy.cancelButtonText, role: .cancel) {}
-            Button(SettingsCopy.embClearButton, role: .destructive) {
-                clearEmbs()
-            }
-        } message: {
-            Text("将删除全部本地缓存向量 (下次语义搜索重新拉取), 不可恢复。")
-        }
         .onAppear {
             installed = SemanticImport.isInstalled()
-            refreshEmbInfo()
         }
-        .onChange(of: installed) { _ in refreshEmbInfo() }
     }
 
     // MARK: 状态行 / 高级折叠头
@@ -311,7 +279,7 @@ struct SemanticModelCard: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: 导入（③）/ 清空
+    // MARK: 导入（③）
 
     private func install() {
         guard let m = modelPick, let t = tokPick, !busy else { return }
@@ -337,90 +305,4 @@ struct SemanticModelCard: View {
             }
         }
     }
-
-    private func clearEmbs() {
-        SettingsIndexHub.shared.clearEmbs()
-        embInfo = SettingsCopy.embClearedInfo
-        AppServices.shared.showToast(SettingsCopy.embClearToast)
-    }
-
-    private func refreshEmbInfo() {
-        guard installed else { return }
-        // R5 P3：EmbStore 懒开 + 统计离主线程（embStatsAsync 内部 detached；@MainActor 只登记）
-        Task { @MainActor in
-            if let st = await SettingsIndexHub.shared.embStatsAsync() {
-                embInfo = SettingsCopy.embInfoLine(st.count, bytes: st.bytes)
-            }
-        }
-    }
 }
-
-// MARK: - ⑦ 缓存 — key `cache`（§10 逐字）
-
-struct CacheCard: View {
-
-
-    @EnvironmentObject private var store: SettingsStore
-
-    var body: some View {
-        let s = store.settings
-        SettingsGroupCard(
-            title: SettingsCopy.groupCache,
-            rememberKey: "cache",
-            summary: SettingsCopy.summaryCache(s),
-        ) {
-            SettingsDropdownRow(label: SettingsCopy.homeTtlLabel,
-                                options: ttlOptions,
-                                current: "\(s.homeTtl)") { v in
-                selectInt(v) { $0.homeTtl = $1 }
-            }
-            SettingsDropdownRow(label: SettingsCopy.catTtlLabel,
-                                options: ttlOptions,
-                                current: "\(s.catTtl)") { v in
-                selectInt(v) { $0.catTtl = $1 }
-            }
-            SettingsDropdownRow(label: SettingsCopy.filterTtlLabel,
-                                options: ttlOptions,
-                                current: "\(s.filterTtl)") { v in
-                selectInt(v) { $0.filterTtl = $1 }
-            }
-            SettingsDropdownRow(label: SettingsCopy.imageCacheMbLabel,
-                                options: [
-                                        DropdownOption(label: "128 MB", value: "128"), DropdownOption(label: "256 MB", value: "256"), DropdownOption(label: "512 MB", value: "512"), DropdownOption(label: "1 GB", value: "1024"), DropdownOption(label: "2 GB", value: "2048")],
-                                current: "\(s.imageCacheMb)") { v in
-                selectInt(v) { $0.imageCacheMb = $1 }
-            }
-            SettingsDropdownRow(label: SettingsCopy.imageCacheDaysLabel,
-                                options: [
-                                        DropdownOption(label: SettingsCopy.imageCacheNever, value: "0"), DropdownOption(label: "7 天", value: "7"), DropdownOption(label: "15 天", value: "15"), DropdownOption(label: "30 天", value: "30"), DropdownOption(label: "60 天", value: "60")],
-                                current: "\(s.imageCacheDays)") { v in
-                selectInt(v) { $0.imageCacheDays = $1 }
-            }
-
-            // 按钮行（两枚并排）
-            HStack(spacing: 8) {
-                SettingsActionButton(title: SettingsCopy.clearQueryButton) {
-                    SettingsDiagnostics.clearQueryCache()
-                    AppServices.shared.showToast(SettingsCopy.clearQueryToast)
-                }
-                SettingsActionButton(title: SettingsCopy.sweepImageButton) {
-                    let n = SettingsDiagnostics.sweepImageCache(days: store.settings.imageCacheDays)
-                    AppServices.shared.showToast(SettingsCopy.sweepImageToast(n))
-                }
-            }
-            .padding(.top, 2)
-        }
-    }
-
-    private var ttlOptions: [DropdownOption] {
-        [0, 5, 10, 30, 60].map { DropdownOption(label: "\($0)", value: "\($0)") }
-    }
-
-    private func selectInt(_ v: String, _ set: @escaping (inout AppSettings, Int) -> Void) {
-        guard let n = Int(v) else { return }
-        Task { await store.editNow { set(&$0, n) } }
-    }
-}
-
-// MARK: - ⑧ 关于 — key `about`（§12 逐字）
-

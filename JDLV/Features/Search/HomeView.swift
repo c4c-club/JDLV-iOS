@@ -30,9 +30,10 @@ struct HomeView: View {
 
     /// R7 P2：VM 由 AppRoot 上提持有；不传则自持。
     init(vm: SearchVM? = nil) {
-        _vm = StateObject(wrappedValue: vm ?? SearchVM.makeDefault(
-            isOnline: { !AppServices.shared.offlineJdb }))
+        _vm = StateObject(wrappedValue: vm ?? SearchVM.makeDefault())
     }
+
+    // T08：改为纯远程数据源，不依赖离线软标记。
 
     // MARK: 派生状态
 
@@ -53,7 +54,6 @@ struct HomeView: View {
     private var welcomeVisible: Bool {
         vm.items == nil
             && store.settings.remoteUser.isEmpty
-            && store.settings.localUser.isEmpty
     }
 
     /// 搜索历史（C7：仅首页态 query 空 && home != nil && history 非空）

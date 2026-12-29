@@ -17,21 +17,13 @@ import SwiftUI
 // MARK: - 离线横幅（按库拼接 javdb · 98t）
 
 struct OfflineBanner: View {
-    var offlineJdb: Bool
-    var offlineSht: Bool
+    var offline: Bool
 
-    @Environment(\.appTheme) private var theme
-
-    private var offlineLabel: String {
-        var parts: [String] = []
-        if offlineJdb { parts.append("javdb") }
-        if offlineSht { parts.append("98t") }
-        return parts.joined(separator: " · ")
-    }
+    @Environment(\\.appTheme) private var theme
 
     var body: some View {
-        if !offlineLabel.isEmpty {
-            AppText(AppCopy.offlineBanner(offlineLabel), lvl: .meta, color: theme.accent2)
+        if offline {
+            AppText(AppCopy.offlineBanner("网络"), lvl: .meta, color: theme.accent2)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)

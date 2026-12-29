@@ -162,7 +162,7 @@ struct FiltersPanel: View {
         case "fallback":
             return "远程索引表为空（已回退近似值） · 更新于 \(Fmt.fmtTime(vm.taxonomyTs))"
         case "stale":
-            return "本地缓存索引（可能过期）"
+            return "远程索引加载失败，可下拉重试"
         default:   // assets
             return "本地静态索引（可能不全）"
         }

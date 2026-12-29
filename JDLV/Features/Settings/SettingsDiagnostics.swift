@@ -20,8 +20,6 @@
 //    proxyChanged → SocksTunnel 重建留注释（本阶段不建隧道，测试连接直连）。
 //  - SettingsSnapshotBox：线程安全 AppSettings 快照（CdnRewrite.settingsProvider 注入 ——
 //    provider 会被图片管线在任意线程读取，不能直接走 @MainActor SettingsStore）。
-//  - SettingsIndexHub：懒建 IdxDb + SyncCoordinator + EmbStore（Application Support），
-//    供离线索引卡与语义卡只读调用（P13 页面接线会复用同一目录布局）。
 //
 
 import Foundation
@@ -89,18 +87,14 @@ enum SettingsDiagnostics {
         return host.isEmpty ? host : "***"
     }
 
-    /// R4 门禁：诊断文本不得包含任何口令值（remotePass/localPass/lockSecret），
+    /// R4 门禁：诊断文本不得包含任何口令值（remotePass/lockSecret），
     /// host 一律脱敏（V47：不含完整内网 IP）。metaLines 由调用方给（时间/版本/设备等）。
     static func diagnosticLines(s: AppSettings, metaLines: [String]) -> [String] {
         var lines = metaLines
-        // 数据源摘要（不含口令）：本地 jdb/sht 库名 · 远程 脱敏host:port
-        let local = [s.localJdb, s.localSht].filter { !$0.isEmpty }.joined(separator: "/")
+        // 数据源摘要（不含口令，T08：仅远程）
         let remote = s.remoteHost.isEmpty ? "" : "\(maskHost(s.remoteHost)):\(s.remotePort)"
-        var parts: [String] = []
-        if !local.isEmpty { parts.append("本地 \(local)") }
-        if !remote.isEmpty { parts.append("远程 \(remote)") }
-        lines.append("数据源: " + (parts.isEmpty ? "未配置" : parts.joined(separator: " · ")))
-        lines.append("dbSrc: \(s.dbSrc) · queryTimeout: \(s.queryTimeout)s · connectTimeout: \(s.connectTimeout)s")
+        lines.append("数据源: " + (remote.isEmpty ? "未配置" : "远程 \(remote)"))
+        lines.append("queryTimeout: \(s.queryTimeout)s · connectTimeout: \(s.connectTimeout)s · tls: \(s.dbSsl)")
         let proxy = s.proxyHost.isEmpty
             ? "未配置"
             : "\(maskHost(s.proxyHost)):\(s.proxyPort)"
@@ -288,28 +282,6 @@ enum SettingsDiagnostics {
         return n
     }
 
-    // MARK: 离线索引 Toast 文案（§11.7 / §11.9 逐字）
-
-    /// 继续索引按钮 → sync.resume() 的 Toast
-    static func resumeToast(_ r: StartResult) -> String {
-        switch r {
-        case .ALREADY_RUNNING: return "预热正在运行中"
-        case .DISABLED: return "请先启用离线索引"
-        default: return "✓ 继续索引已启动 (从断点续跑)"
-        }
-    }
-
-    /// applyIndexLimit 的 Toast（五种分支：NO_CHANGE±running / STARTED±offline / 其它）
-    static func applyLimitToast(result: StartResult, wasRunning: Bool, offline: Bool) -> String {
-        switch result {
-        case .STARTED:
-            return offline ? "已保存；当前离线，联网后自动续跑" : "✓ 上限已更新，正在按新上限收敛"
-        case .NO_CHANGE:
-            return wasRunning ? "上限未变化" : "上限未变化，已继续索引"
-        default:
-            return "上限未变化"
-        }
-    }
 }
 
 // MARK: - 测试连接串行门（actor；A4/R4 显式草稿直连）
@@ -400,8 +372,8 @@ enum SettingsEffects {
 
     /// 落盘成功后的副作用（由 SettingsStore.onPersistedEffects 调用；不再由
     /// SettingsView.onChange 触发 —— 首启门禁期间 SettingsView 不存在也必须生效）：
-    /// - 快照盒同步：AppBootstrap.box（Db/CdnRewrite provider）+ SettingsIndexHub.box（warmSettings）
-    /// - db   → Db.reset（内含 invalidateSchema + 清离线软标记）+ PageCache 清理（QCache.clearDisk 对位）
+    /// - 快照盒同步：AppBootstrap.box（Db/CdnRewrite provider）
+    /// - db   → Db.reset（内含 invalidateSchema）
     /// - db/cdn → CdnRewrite.invalidate + applyHostOnly + bumpData
     /// - img  → TestImages.clearCache（rebuildImageLoader 对位）
     /// - proxy/隧道 → ProxyTunnelManager.reconcile（内部键比较：变化才 stop/start/原子替换+reset）
@@ -409,7 +381,6 @@ enum SettingsEffects {
     static func apply(old: AppSettings, new: AppSettings, store: SettingsStore) {
         let e = store.changesBetween(old, new)
         AppBootstrap.box.update(new)
-        SettingsIndexHub.shared.box.update(new)
         CdnRewrite.applyHostOnly()
         if e.db {
             Db.reset()
@@ -427,45 +398,5 @@ enum SettingsEffects {
     }
 }
 
-// MARK: - 离线索引/向量库 hub（T07：Core 影子库/同步/索引已移除，仅保留空壳 API 供设置 UI 编译）
 
-/// 设置页仅用于编译的启动结果占位（T07 移除 SyncCoordinator 后；不再驱动预热）
-enum StartResult { case STARTED, NO_CHANGE, ALREADY_RUNNING, DISABLED, FAILED }
-
-/// 设置页进度快照占位（T07 移除了 SyncCoordinator；恒零状态）
-struct SyncState: Equatable {
-    var running = false
-    var movies: Int64 = 0
-    var threads: Int64 = 0
-    var actors: Int64 = 0
-    var actorTotal: Int64 = 0
-    var phase = ""
-    var speedPerMin: Int64 = 0
-    var etaSec: Int64 = 0
-    var note = ""
-    var lastRunAt: String? = nil
-    var nextRunAt: String? = nil
-    var lastError = ""
-}
-
-@MainActor
-final class SettingsIndexHub {
-    static let shared = SettingsIndexHub()
-    let box = SettingsSnapshotBox()
-    var syncIfReady: SyncState? { nil }
-    func warmUpAsync() -> Task<Int64, Never> { Task { 0 } }
-    func embStatsAsync() async -> (count: Int, bytes: Int64)? { nil }
-    func applyEmbBudget(mb: Int) {}
-    func clearEmbs() {}
-}
-
-extension StartResult { static let DISABLED_ = StartResult.DISABLED }
-
-// MARK: - T07 临时兼容占位（Core 的 LimitMath/索引已移除；仅保证设置页代码可编译）
-enum LimitMath {
-    static func format(_ v: Int) -> String { NumberFormatter.localizedString(from: NSNumber(value: v), number: .decimal) }
-    static func normalizeStored(_ v: Int) -> Int { max(0, v) }
-    static func parseWan(_ s: String) -> Int64? { Int64((Double(s) ?? 0) * 10000) }
-    static func parseCount(_ s: String) -> Int64? { Int64(s) }
-    static func isValid(_ v: Int64?) -> Bool { (v ?? -1) >= 0 }
-}
+// T08：离线索引 Hub、SyncState、StartResult、LimitMath 与向量缓存诊断已移除

@@ -89,15 +89,11 @@ struct AboutView: View {
     private var buildText: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
     }
-    /// 数据源摘要（不含口令）：本地 jdb/sht 库名 · 远程 host:port
+    /// 数据源摘要（T08：仅远程 host:port，不含口令）
     private var dataSourceSummary: String {
         let s = store.settings
-        let local = [s.localJdb, s.localSht].filter { !$0.isEmpty }.joined(separator: "/")
         let remote = s.remoteHost.isEmpty ? "" : "\(s.remoteHost):\(s.remotePort)"
-        var parts: [String] = []
-        if !local.isEmpty { parts.append("本地 \(local)") }
-        if !remote.isEmpty { parts.append("远程 \(remote)") }
-        return parts.isEmpty ? "未配置" : parts.joined(separator: " · ")
+        return remote.isEmpty ? "未配置" : "远程 \(remote)"
     }
 
     // MARK: 测试图片模式（DEBUG only）

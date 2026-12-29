@@ -120,13 +120,11 @@ final class SettingsStore: ObservableObject {
     /// R4 P13：搜索历史/测试隔离需要读取 suite（只读暴露；写入仍走 Store 内部）
 
     private enum SecretKey {
-        static let localPass = "settings:local_pass"
         static let remotePass = "settings:remote_pass"
         static let lockSecret = "lock_secret"   // 存 PBKDF2 哈希串
     }
 
     /// 上次持久化过的口令缓存：值未变时不重复写 Keychain
-    private var persistedLocalPass = ""
     private var persistedRemotePass = ""
     private var persistedLockSecret = ""
 
@@ -162,7 +160,7 @@ final class SettingsStore: ObservableObject {
 
     /// launch argument `-JDLV_SEED_SETTINGS <base64(JSON 存储字典)>` → 预写存储
     /// （仅 DEBUG；ProductionSmokeUITests 用 —— 先种配置再载入，等价已保存的合法配置。
-    /// 口令键不进 UserDefaults（与生产一致）：remote_pass/local_pass/lock_secret 写 Keychain。）
+    /// 口令键不进 UserDefaults（与生产一致）：remote_pass/lock_secret 写 Keychain。）
     static func applySeedIfPresent(_ args: [String], defaults: UserDefaults) {
         #if DEBUG
         guard let i = args.firstIndex(of: "-JDLV_SEED_SETTINGS"),
@@ -176,9 +174,6 @@ final class SettingsStore: ObservableObject {
         // 口令走 Keychain（与生产同路径；service 已被 -JDLV_KEYCHAIN_SERVICE 隔离）
         if let v = dict["remote_pass"] as? String {
             _ = KeychainStore.setResult(v, forKey: "settings:remote_pass")
-        }
-        if let v = dict["local_pass"] as? String {
-            _ = KeychainStore.setResult(v, forKey: "settings:local_pass")
         }
         if let v = dict["lock_secret"] as? String {
             _ = KeychainStore.setResult(v, forKey: "lock_secret")
@@ -225,7 +220,6 @@ final class SettingsStore: ObservableObject {
         Task.detached(priority: .userInitiated) { [weak self] in
             var readFailed = false
             var readMsg = ""
-            let lp = Self.loadSecretStatic(SecretKey.localPass, &readFailed, &readMsg)
             let rp = Self.loadSecretStatic(SecretKey.remotePass, &readFailed, &readMsg)
             let ls = Self.loadSecretStatic(SecretKey.lockSecret, &readFailed, &readMsg)
             await MainActor.run { [weak self] in
@@ -244,10 +238,6 @@ final class SettingsStore: ObservableObject {
                 }
                 // R4：仅当键尚未被任何写入路径管理（persisted 与内存均空）时才采用后台读值，
                 // 避免与并发 updateSettingsNow 的 persisted 缓存竞态（partial-write 回滚测试）
-                if self.persistedLocalPass.isEmpty && updated.localPass.isEmpty {
-                    updated.localPass = lp
-                    self.persistedLocalPass = lp
-                }
                 if self.persistedRemotePass.isEmpty && updated.remotePass.isEmpty {
                     updated.remotePass = rp
                     self.persistedRemotePass = rp
@@ -303,7 +293,6 @@ final class SettingsStore: ObservableObject {
         Task.detached(priority: .userInitiated) { [weak self] in
             var anyFail = false
             var msgs: String = ""
-            let lp = SettingsStore.loadSecretStatic(SecretKey.localPass, &anyFail, &msgs)
             let rp = SettingsStore.loadSecretStatic(SecretKey.remotePass, &anyFail, &msgs)
             let ls = SettingsStore.loadSecretStatic(SecretKey.lockSecret, &anyFail, &msgs)
             await MainActor.run { [weak self] in
@@ -316,7 +305,6 @@ final class SettingsStore: ObservableObject {
                 self.secretReadFailed = false
                 self.secretReadMessage = ""
                 var s = self.settings
-                if lp != self.persistedLocalPass { s.localPass = lp; self.persistedLocalPass = lp }
                 if rp != self.persistedRemotePass { s.remotePass = rp; self.persistedRemotePass = rp }
                 if ls != self.persistedLockSecret { s.lockSecret = ls; self.persistedLockSecret = ls }
                 self.settings = s
@@ -350,7 +338,7 @@ final class SettingsStore: ObservableObject {
 
     // MARK: - 落盘
 
-    /// 全量落盘：口令（remote_pass/local_pass/lock_secret）写 Keychain；
+    /// 全量落盘：口令（remote_pass/lock_secret）写 Keychain；
     /// 其余 72 键 JSON 编码后写 UserDefaults 单键 `jdlv_settings_v1`。
     /// A7/R7：口令三键原子化 —— 预写校验，任一失败回滚已写键到 persisted* 旧值，
     /// 抛 PersistError（绝不半写）；写失败文案入 secretWriteMessage。
@@ -359,11 +347,6 @@ final class SettingsStore: ObservableObject {
     private func persist(_ s: AppSettings) async throws {
         var wrote: [(key: String, oldValue: String)] = []
         do {
-            if s.localPass != persistedLocalPass {
-                try await writeSecretViaWriter(s.localPass, forKey: SecretKey.localPass)
-                wrote.append((SecretKey.localPass, persistedLocalPass))
-                persistedLocalPass = s.localPass
-            }
             if s.remotePass != persistedRemotePass {
                 try await writeSecretViaWriter(s.remotePass, forKey: SecretKey.remotePass)
                 wrote.append((SecretKey.remotePass, persistedRemotePass))
@@ -379,7 +362,6 @@ final class SettingsStore: ObservableObject {
             for w in wrote {
                 _ = await keychainWriter.set(w.oldValue, forKey: w.key)
                 switch w.key {
-                case SecretKey.localPass: persistedLocalPass = w.oldValue
                 case SecretKey.remotePass: persistedRemotePass = w.oldValue
                 case SecretKey.lockSecret: persistedLockSecret = w.oldValue
                 default: break
@@ -569,12 +551,8 @@ final class SettingsStore: ObservableObject {
     /// 注意 jdbSortAsc 不纳入 dbChanged（S11-P2：排序变化不触发全页重建连接）。
     func changesBetween(_ old: AppSettings, _ new: AppSettings) -> SaveEffect {
         var e = SaveEffect()
-        // dbChanged 16：db_src + 本地 6 + 远程 6 + db_ssl + query_timeout + connect_timeout（A10/R9 纳入）
-        e.db = old.dbSrc != new.dbSrc
-            || old.localHost != new.localHost || old.localPort != new.localPort
-            || old.localUser != new.localUser || old.localPass != new.localPass
-            || old.localJdb != new.localJdb || old.localSht != new.localSht
-            || old.remoteHost != new.remoteHost || old.remotePort != new.remotePort
+        // dbChanged：远程连接字段 + TLS + 超时（T08 移除本地源/dbSrc；口令也纳入）
+        e.db = old.remoteHost != new.remoteHost || old.remotePort != new.remotePort
             || old.remoteUser != new.remoteUser || old.remotePass != new.remotePass
             || old.remoteJdb != new.remoteJdb || old.remoteSht != new.remoteSht
             || old.dbSsl != new.dbSsl || old.queryTimeout != new.queryTimeout
