@@ -318,62 +318,6 @@ final class SettingsUITests: XCTestCase {
         XCTAssertEqual(l.text, "jdb · 库内暂无样例")
     }
 
-    // MARK: 12. 离线上限解析与格式化（LimitMath）
-
-    func testLimitMathParseAndFormat() {
-        XCTAssertEqual(LimitMath.parseWan("12.5"), 125_000)
-        XCTAssertEqual(LimitMath.parseWan("24"), 240_000)
-        XCTAssertNil(LimitMath.parseWan("abc"))
-        XCTAssertNil(LimitMath.parseWan(""))
-        XCTAssertNil(LimitMath.parseCount("-1"))
-        XCTAssertEqual(LimitMath.parseCount("125000"), 125_000)
-        XCTAssertFalse(LimitMath.isValid(nil))
-        XCTAssertFalse(LimitMath.isValid(5_000_001))
-        XCTAssertTrue(LimitMath.isValid(0))
-        XCTAssertTrue(LimitMath.isValid(5_000_000))
-
-        XCTAssertEqual(LimitMath.format(0), "不限")
-        XCTAssertEqual(LimitMath.format(80_000), "8 万 (80,000)")
-        XCTAssertEqual(LimitMath.format(125_000), "12.5 万 (125,000)")
-        XCTAssertEqual(LimitMath.format(9_999), "9,999 条")
-        XCTAssertEqual(LimitMath.normalizeStored(Int(Int32.max / 2)), 0)
-        XCTAssertEqual(LimitMath.targetOf(0), Int64.max / 2)
-    }
-
-    // MARK: 13. 上限对话框文案（§11.8 逐字）
-
-    func testIndexLimitDialogTexts() {
-        XCTAssertEqual(SettingsCopy.limitEstText(n: nil), "输入条数")
-        XCTAssertEqual(SettingsCopy.limitEstText(n: 0), "不限 · 按实际行数 (全库约 136MB)")
-        XCTAssertEqual(SettingsCopy.limitEstText(n: 1000), "预估 0.2 MB")
-        XCTAssertEqual(SettingsCopy.limitInvalidText, "请输入 0 – 5,000,000 (0 = 不限)")
-        XCTAssertEqual(SettingsCopy.limitTrimPreview(20_000), "改小将裁剪多余 20,000 条索引 (保留最新)")
-        XCTAssertEqual(SettingsCopy.limitIndexedCount(1_234_567), "当前已索引 1,234,567")
-        XCTAssertEqual(SettingsCopy.limitRealtimeLine(n: 0, est: "x", avail: "y"),
-                       "= 不限 条 · x · y")
-        XCTAssertEqual(SettingsCopy.trimConfirmBody(current: 100_000, keep: 80_000),
-                       "将删除多余 20,000 条索引 (按发布日期从旧到新裁剪，保留最新 80,000 条), 不可恢复。")
-    }
-
-    // MARK: 14. applyIndexLimit 五种 Toast / 继续 Toast（§11.7/§11.9 逐字）
-
-    func testApplyLimitToastBranches() {
-        XCTAssertEqual(SettingsDiagnostics.applyLimitToast(result: .NO_CHANGE, wasRunning: false, offline: false),
-                       "上限未变化，已继续索引")
-        XCTAssertEqual(SettingsDiagnostics.applyLimitToast(result: .NO_CHANGE, wasRunning: true, offline: false),
-                       "上限未变化")
-        XCTAssertEqual(SettingsDiagnostics.applyLimitToast(result: .STARTED, wasRunning: false, offline: true),
-                       "已保存；当前离线，联网后自动续跑")
-        XCTAssertEqual(SettingsDiagnostics.applyLimitToast(result: .STARTED, wasRunning: false, offline: false),
-                       "✓ 上限已更新，正在按新上限收敛")
-        XCTAssertEqual(SettingsDiagnostics.applyLimitToast(result: .DISABLED, wasRunning: false, offline: false),
-                       "上限未变化")
-
-        XCTAssertEqual(SettingsDiagnostics.resumeToast(.ALREADY_RUNNING), "预热正在运行中")
-        XCTAssertEqual(SettingsDiagnostics.resumeToast(.DISABLED), "请先启用离线索引")
-        XCTAssertEqual(SettingsDiagnostics.resumeToast(.STARTED), "✓ 继续索引已启动 (从断点续跑)")
-    }
-
     // MARK: 15. LockSetup.needsConfirmation（P6 接口）
 
     func testLockSetupNeedsConfirmation() {

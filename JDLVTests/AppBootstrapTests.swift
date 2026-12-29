@@ -229,21 +229,16 @@ final class AppBootstrapTests: XCTestCase {
         // 前置：provider 指向持久化配置
         XCTAssertEqual(MySQLPool.shared.settingsProvider?()?.port, 3307)
 
-        // db 侧变更 → provider 刷新 + Db.reset（离线标记清）+ bumpData
+        // db 侧变更 → provider 刷新 + Db.reset + bumpData
         let e0 = store.dataEpoch
-        Db.markOffline("jdb", ms: 60_000)
-        XCTAssertTrue(Db.offlineJdb, "前置：离线标记已置位")
         _ = await store.autoSave { s in s.remotePort = "3308" }
         XCTAssertEqual(store.lastSaveResult, .saved)
         XCTAssertEqual(MySQLPool.shared.settingsProvider?()?.port, 3308,
                        "provider 必须与持久化配置同源")
-        XCTAssertFalse(Db.offlineJdb, "db 侧变更必须触发 Db.reset（离线标记清除）")
         XCTAssertEqual(store.dataEpoch, e0 + 1, "db 变更必须 bumpData")
 
-        // 非 db 侧变更（主题）→ 不触发 reset
-        Db.markOffline("jdb", ms: 60_000)
+        // 非 db 侧变更（主题）→ 不触发数据源重置
         _ = await store.updateSettingsNow { s in s.themeName = "sepia" }
-        XCTAssertTrue(Db.offlineJdb, "非 db 变更不得触发 Db.reset")
 
         // cdn 变更 → 快照盒同步 + applyHostOnly
         _ = await store.updateSettingsNow { s in s.shtMirrorHost = "new-mirror.example" }

@@ -132,7 +132,6 @@ final class KeychainLaunchTests: XCTestCase {
     @MainActor
     func testFreshInstallPurgesLegacySecrets() async {
         // 旧代际残留：三键都有值（等价卸载前写入；Keychain 不随 App 删除清空）
-        XCTAssertTrue(KeychainStore.set("old-local", forKey: SecretKeyStr.local))
         XCTAssertTrue(KeychainStore.set("old-remote", forKey: SecretKeyStr.remote))
         XCTAssertTrue(KeychainStore.set("old-lock", forKey: SecretKeyStr.lock))
         let defaults = freshDefaults("gen_fresh")   // 无 settings JSON、无 jdlv_install_id
@@ -144,7 +143,6 @@ final class KeychainLaunchTests: XCTestCase {
         // DB 口令按空处理（设置页显示「未设置」）；lock 默认未启用 → 一并清；标记已写
         XCTAssertEqual(store.settings.remotePass, "", "重装代际 remote 口令必须为空")
         XCTAssertEqual(store.settings.remotePass, "", "重装代际 remote 口令必须为空")
-        assertKeyGone(SecretKeyStr.local, "local_pass")
         assertKeyGone(SecretKeyStr.remote, "remote_pass")
         assertKeyGone(SecretKeyStr.lock, "lock_secret")
         XCTAssertNotNil(defaults.string(forKey: SecretVault.installIDKey),
@@ -175,7 +173,6 @@ final class KeychainLaunchTests: XCTestCase {
     func testUpgradeWithoutInstallIDPurgesOnce() async {
         // 老用户升级：有 settings JSON、无 jdlv_install_id、Keychain 有值 → 清一次
         let defaults = freshDefaults("gen_upgrade")
-        XCTAssertTrue(KeychainStore.set("old-local", forKey: SecretKeyStr.local))
         XCTAssertTrue(KeychainStore.set("old-remote", forKey: SecretKeyStr.remote))
         XCTAssertTrue(KeychainStore.set("old-lock", forKey: SecretKeyStr.lock))
         // 模拟旧版本落盘数据（不含 lock_enabled → 解不出 = false → 连 lock 一起清）
@@ -186,7 +183,6 @@ final class KeychainLaunchTests: XCTestCase {
         await waitLoaded(store1)
         XCTAssertEqual(store1.settings.remoteHost, "10.0.0.1", "非口令配置必须保留")
         XCTAssertEqual(store1.settings.remotePass, "", "升级代际必须清一次口令")
-        assertKeyGone(SecretKeyStr.local, "local_pass")
         assertKeyGone(SecretKeyStr.remote, "remote_pass")
         assertKeyGone(SecretKeyStr.lock, "lock_secret")
         XCTAssertNotNil(defaults.string(forKey: SecretVault.installIDKey))
@@ -205,7 +201,6 @@ final class KeychainLaunchTests: XCTestCase {
     @MainActor
     func testPurgeFailureRetriesNextLaunch() async {
         let defaults = freshDefaults("gen_purgefail")
-        XCTAssertTrue(KeychainStore.set("old-local", forKey: SecretKeyStr.local))
         XCTAssertTrue(KeychainStore.set("old-remote", forKey: SecretKeyStr.remote))
 
         KeychainStore.fault.failDelete = true
@@ -224,7 +219,6 @@ final class KeychainLaunchTests: XCTestCase {
         await waitLoaded(store2)
         XCTAssertNotNil(defaults.string(forKey: SecretVault.installIDKey), "重试成功必须写标记")
         XCTAssertFalse(store2.secretPurgePending)
-        assertKeyGone(SecretKeyStr.local, "local_pass")
         assertKeyGone(SecretKeyStr.remote, "remote_pass")
     }
 

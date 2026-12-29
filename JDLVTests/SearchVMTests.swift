@@ -172,15 +172,13 @@ final class SearchVMTests: XCTestCase {
         XCTAssertEqual(SearchCopy.modeFuzzy, "模糊")
     }
 
-    /// 本地来源标注三分支（千分位 %,d；target<=0 = 不限）
-    func test_localNoteText_variants() {
+    /// T08/T13：远程来源标注（本地索引已移除，不再显示本地覆盖数）
+    func test_remoteNoteText_variants() {
         let vm = makeVM(data: FakeSearchData())
-        XCTAssertEqual(vm.localNoteText, "本地索引 · 点此改用远程全库搜索")
+        XCTAssertEqual(vm.localNoteText, "远程库结果" + SearchCopy.localNoteTail)
+        XCTAssertFalse(vm.localNoteText.contains("本地索引"))
         vm.localIdxTotal = 12345
-        vm.localIdxTarget = 0
-        XCTAssertEqual(vm.localNoteText, "本地索引已含 12,345 部 (不限) · 点此改用远程全库搜索")
-        vm.localIdxTarget = 80000
-        XCTAssertEqual(vm.localNoteText, "本地索引已含 12,345 / 80,000 部 · 点此改用远程全库搜索")
+        XCTAssertEqual(vm.localNoteText, "远程库结果" + SearchCopy.localNoteTail, "旧本地索引数不再影响文案")
     }
 
     // MARK: - PaginationGuard 接入（跳页钳制）
