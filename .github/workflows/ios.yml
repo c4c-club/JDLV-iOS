@@ -49,38 +49,54 @@ jobs:
           ln -sf /usr/lib/x86_64-linux-gnu/libsqlite3.so.0 /usr/lib/x86_64-linux-gnu/libsqlite3.so
           swift test --package-path JDLVCore --skip JDLVCoreIntegrationTests
 
-  core-mysql:
+  core-pg:
     needs: [guard]
     runs-on: ubuntu-latest
     container: swift:6.0-noble
     timeout-minutes: 20
     services:
-      mysql:
-        image: mysql:8.0
+      postgres:
+        image: postgres:17-alpine
         env:
-          # R4：空口令账号在 MySQLNIO/caching_sha2 下无法连接（服务端按 used-password 校验）→
-          # 改用每次 run 唯一的临时口令（github.run_id；非固定凭据、随 run 丢弃、不进任何密文）
-          MYSQL_ROOT_PASSWORD: ${{ github.run_id }}
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ${{ github.run_id }}
+          POSTGRES_DB: postgres
         options: >-
-          --health-cmd="mysqladmin ping"
+          --health-cmd="pg_isready -U postgres"
           --health-interval=10s
           --health-timeout=5s
           --health-retries=10
     steps:
       - uses: actions/checkout@v4
-      - name: integration tests (real MySQL 8)
+      - name: Initialize dedicated read-only PG test fixture
         env:
-          JDLV_TEST_MYSQL_HOST: mysql
-          JDLV_TEST_MYSQL_PORT: "3306"
-          JDLV_TEST_MYSQL_USER: root
-          JDLV_TEST_MYSQL_PASS: ${{ github.run_id }}
+          PGHOST: postgres
+          PGPORT: "5432"
+          PGUSER: postgres
+          PGPASSWORD: ${{ github.run_id }}
+          JDLV_TEST_PG_USER: jdlv_it
+          JDLV_TEST_PG_PASS: ${{ github.run_id }}
+          JDLV_TEST_PG_JDB: jdlv_jdb_it
+          JDLV_TEST_PG_SHT: jdlv_sht_it
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq postgresql-client >/dev/null
+          bash scripts/init_pg_fixtures.sh
+      - name: integration tests (real PostgreSQL 17, read-only test role)
+        env:
+          JDLV_TEST_PG_HOST: postgres
+          JDLV_TEST_PG_PORT: "5432"
+          JDLV_TEST_PG_USER: jdlv_it
+          JDLV_TEST_PG_PASS: ${{ github.run_id }}
+          JDLV_TEST_PG_JDB: jdlv_jdb_it
+          JDLV_TEST_PG_SHT: jdlv_sht_it
         run: |
           ln -sf /usr/lib/x86_64-linux-gnu/libsqlite3.so.0 /usr/lib/x86_64-linux-gnu/libsqlite3.so
-          swift test --package-path JDLVCore --filter IntegrationTests
+          swift test --package-path JDLVCore --filter PostgresIntegrationTests
 
   ios:
-    # R10/C2：MySQL 集成为强制门 —— core-mysql 红 = ios 不执行（needs 闭环，防带红发布）
-    needs: [guard, core-linux, core-mysql]
+    # T14：PG 集成为强制门 —— core-pg 红 = ios 不执行（needs 闭环，防带红发布）
+    needs: [guard, core-linux, core-pg]
     # macos-26 在 2026-11-04 起持续 "not acquired by Runner"（容量）→ 按规划 §2 兜底退 macos-15。
     # destination 由 simctl 动态解析（任意可用 iPhone），不写死机型。
     # R4：UI 套件扩到 24 用例 + ProductionSmoke 240s conn 等待 → 90min 上限不足（被 GitHub
@@ -123,36 +139,24 @@ jobs:
           mkdir -p build
           xcodebuild -project JDLV.xcodeproj -scheme JDLV -sdk iphonesimulator -configuration Debug -destination "$DEST" -derivedDataPath build/DerivedData build 2>&1 | tee build/build.log
 
-      - name: Start MySQL fixture (App unit tests use Db facade end-to-end)
+      - name: Start PostgreSQL fixture (App unit tests use Db facade end-to-end)
         run: |
-          set -e
-          brew install mysql@8.0
-          echo "$(brew --prefix)/opt/mysql@8.0/bin" >> "$GITHUB_PATH"
-          brew services start mysql@8.0
-          for i in $(seq 1 60); do
-            if mysql -uroot -e 'select 1' >/dev/null 2>&1; then break; fi
-            sleep 1
-          done
-          mysql -uroot -e 'select 1'
+          set -eo pipefail
+          # macOS runner has Docker unavailable: brew PostgreSQL 17 on ephemeral loopback port.
+          brew install postgresql@17
+          echo "$(brew --prefix)/opt/postgresql@17/bin" >> "$GITHUB_PATH"
+          export PATH="$(brew --prefix)/opt/postgresql@17/bin:$PATH"
+          PGDATA_RUN="$RUNNER_TEMP/pgdata"
+          initdb -D "$PGDATA_RUN" --auth=trust --username=postgres >/dev/null
+          pg_ctl -D "$PGDATA_RUN" -l "$RUNNER_TEMP/postgres.log" -o "-p 5432 -h 127.0.0.1" start
+          for i in $(seq 1 30); do pg_isready -h 127.0.0.1 -p 5432 && break; sleep 1; done
           FIXTURE_PASS="$(openssl rand -hex 16)"
           echo "::add-mask::$FIXTURE_PASS"
+          export JDLV_PG_ADMIN_HOST=127.0.0.1 JDLV_PG_ADMIN_PORT=5432 JDLV_PG_ADMIN_USER=postgres
+          export JDLV_PG_ADMIN_PASS="" JDLV_TEST_PG_USER=jdlv_it JDLV_TEST_PG_PASS="$FIXTURE_PASS"
+          export JDLV_TEST_PG_JDB=jdlv_jdb_it JDLV_TEST_PG_SHT=jdlv_sht_it
+          bash scripts/init_pg_fixtures.sh
           echo "JDLV_FIXTURE_PASS=$FIXTURE_PASS" >> "$GITHUB_ENV"
-          mysql -uroot -e "CREATE DATABASE IF NOT EXISTS jdlv_app_it CHARACTER SET utf8mb4"
-          # 专用 fixture 账号 + mysql_native_password（口令每次运行随机生成 + add-mask，不入 YAML）
-          mysql -uroot -e "CREATE USER IF NOT EXISTS 'jdlv_it'@'%' IDENTIFIED WITH mysql_native_password BY '$FIXTURE_PASS'"
-          mysql -uroot -e "GRANT ALL ON jdlv_app_it.* TO 'jdlv_it'@'%'"
-          mysql -uroot -e "FLUSH PRIVILEGES"
-          # R6 PHASE4：brew services start 返回后服务仍在初始化（run 43941947446 /
-          # 43977760172 实证：root 'select 1' 已通、测试期 jdlv_it 实连 9s 失败）。
-          # 以 fixture 账号真实 TCP 连接做终检，最多重试 5 次每次退避 2s。
-          for i in 1 2 3 4 5; do
-            if MYSQL_PWD="$FIXTURE_PASS" mysql -h 127.0.0.1 -P 3306 -u jdlv_it -e 'select 1' >/dev/null 2>&1; then
-              echo "fixture account ready (attempt $i)"
-              break
-            fi
-            sleep 2
-          done
-          MYSQL_PWD="$FIXTURE_PASS" mysql -h 127.0.0.1 -P 3306 -u jdlv_it -e 'select 1'
 
       - name: Disable hardware keyboard (XCUITest typeText needs software keyboard)
         run: |
@@ -162,10 +166,12 @@ jobs:
       - name: Test
         env:
           # TEST_RUNNER_ 前缀：xcodebuild 转发进测试进程（剥前缀）；单测与 UI 测试 runner 都可见
-          TEST_RUNNER_JDLV_TEST_MYSQL_HOST: "127.0.0.1"
-          TEST_RUNNER_JDLV_TEST_MYSQL_PORT: "3306"
-          TEST_RUNNER_JDLV_TEST_MYSQL_USER: jdlv_it
-          TEST_RUNNER_JDLV_TEST_MYSQL_PASS: ${{ env.JDLV_FIXTURE_PASS }}
+          TEST_RUNNER_JDLV_TEST_PG_HOST: "127.0.0.1"
+          TEST_RUNNER_JDLV_TEST_PG_PORT: "5432"
+          TEST_RUNNER_JDLV_TEST_PG_USER: jdlv_it
+          TEST_RUNNER_JDLV_TEST_PG_PASS: ${{ env.JDLV_FIXTURE_PASS }}
+          TEST_RUNNER_JDLV_TEST_PG_JDB: jdlv_jdb_it
+          TEST_RUNNER_JDLV_TEST_PG_SHT: jdlv_sht_it
         run: |
           set -eo pipefail
           # R4 P8：拆 build-for-testing / test-without-building —— 测试 target 编译错误
@@ -386,7 +392,7 @@ jobs:
     # environment: release 在仓库侧配置 required reviewers（人工审批）。
     # 流程铁律：先 draft（仅协作者可见）→ verify PASS → 才 --draft=false 公开。
     if: (startsWith(github.ref, 'refs/tags/v') && vars.R7_RELEASE_ENABLED == '1') || (github.event_name == 'workflow_dispatch' && github.event.inputs.build_only == 'true' && github.event.inputs.release_tag != '')
-    needs: [guard, core-linux, core-mysql, ios, security]
+    needs: [guard, core-linux, core-pg, ios, security]
     environment: release
     runs-on: macos-latest
     timeout-minutes: 30
