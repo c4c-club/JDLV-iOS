@@ -307,6 +307,11 @@ final class ImagePipeline: ImageLoading {
                 if !host.isEmpty { ShtImgRecipes.shared.markFailure(host: host, code: code) }
                 throw FetchFailure("HTTP \(code)")
             }
+            // T09 可选加固：非 jdb 图片成功响应写缓存前也要过图片魔数，避免 HTML 防盗链页污染图片磁盘负缓存。
+            // 放到最外层非 jdb 路径：不改变请求/改写/头/lookup 行为，只拦截非图片内容。
+            guard CdnRewrite.isImageMagic(data) else {
+                throw FetchFailure("non-image response body")
+            }
             if !host.isEmpty { ShtImgRecipes.shared.markSuccess(host: host) }
             cacheWrite(u, data)
             return data
