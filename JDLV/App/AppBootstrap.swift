@@ -17,7 +17,7 @@ import JDLVCore
 //  ③ 同刻注入 CdnRewrite.settingsProvider + applyHostOnly()（A6 启动口径，
 //     不再依赖 SettingsView.onAppear）；
 //  ④ 把 SettingsEffects.apply 挂到 store.onPersistedEffects（A3 单入口：落盘成功才
-//     执行快照盒刷新/Db.reset/隧道收敛/PageCache 清理/bumpData，不依赖任何视图）；
+//     执行快照盒刷新/Db.reset/隧道收敛/bumpData，不依赖任何视图）；
 //  ⑤ 按持久化配置收敛数据库 SOCKS5 隧道（A2/R2）。
 //  - hasNetwork 占位：NetworkStateBox（R5 换 NWPathMonitor 驱动同一盒子）。
 //

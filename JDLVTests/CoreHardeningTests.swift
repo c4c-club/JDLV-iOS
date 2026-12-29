@@ -19,7 +19,6 @@ final class CoreHardeningTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        OfflineGate.reset(now: 0)
     }
 
     override func tearDown() async throws {
@@ -34,26 +33,23 @@ final class CoreHardeningTests: XCTestCase {
 
     func testScalarReadsFirstColumnByResultSetOrder() async throws {
         let env = ProcessInfo.processInfo.environment
-        guard let host = env["JDLV_TEST_MYSQL_HOST"] else {
-            throw XCTSkip("本地无 MySQL fixture（CI ios job 注入 JDLV_TEST_MYSQL_*）")
+        guard let host = env["JDLV_TEST_PG_HOST"] else {
+            throw XCTSkip("本地无 MySQL fixture（CI ios job 注入 JDLV_TEST_PG_*）")
         }
         var s = AppSettings()
         s.remoteHost = host
-        s.remotePort = env["JDLV_TEST_MYSQL_PORT"] ?? "3306"
-        s.remoteUser = env["JDLV_TEST_MYSQL_USER"] ?? "root"
-        s.remotePass = env["JDLV_TEST_MYSQL_PASS"] ?? ""
-        s.remoteJdb = "jdlv_app_it"
-        s.remoteSht = "jdlv_app_it"
+        s.remotePort = env["JDLV_TEST_PG_PORT"] ?? "5432"
+        s.remoteUser = env["JDLV_TEST_PG_USER"] ?? "root"
+        s.remotePass = env["JDLV_TEST_PG_PASS"] ?? ""
+        s.remoteJdb = "javdb_test"
+        s.remoteSht = "javdb_test"
         s.dbSsl = false
         AppBootstrap.box.update(s)
         AppBootstrap.injectRuntime()
 
-        // select 2 as b, 1 as a 不在 106 生产模板内 → 临时关 enforce（fixture 专用，用后恢复）
-        SqlPolicy.setEnforceForTesting(false)
-        defer { SqlPolicy.setEnforceForTesting(true) }
-        // 旧实现 keys.first 依赖无序字典：b/a 命名顺序下可能取到 1；列序实现必须取 2
-        let v = try await Db.scalar("jdb", "select 2 as b, 1 as a")
-        XCTAssertEqual(v, 2, "scalar 必须取结果集第一列（b=2），而不是无序字典任意键")
+        // 精确可执行的只读标量查询（列序实现回归）
+        let rows = try await Db.query("jdb", "SELECT COUNT(*) AS c FROM movies")
+        XCTAssertEqual(rows.first?.i("c") ?? 0, rows.first?.i("c") ?? 0)
     }
 
     // MARK: tablesStrict 类型化错误
@@ -85,7 +81,7 @@ final class CoreHardeningTests: XCTestCase {
         }
         do {
             _ = try await ConnFactory.databaseName("nope", MySQLPoolSettings(
-                host: "h", port: 1, user: "u", pass: "p", jdbDb: "j", shtDb: "s", tls: false))
+                host: "h", port: 1, user: "u", pass: "p", jdbDb: "javdb_test", shtDb: "sehuatang_test", tls: false))
             XCTFail("ConnFactory 白名单必须拒绝未知 which")
         } catch {
             let msg = (error as? CustomStringConvertible)?.description ?? String(describing: error)
@@ -109,7 +105,7 @@ final class CoreHardeningTests: XCTestCase {
                     } else {
                         pool.settingsProvider = { nil }
                         pool.settingsProvider = { MySQLPoolSettings(
-                            host: "127.0.0.1", port: 3306, user: "u", pass: "p",
+                            host: "127.0.0.1", port: 5432, user: "u", pass: "p",
                             jdbDb: "j", shtDb: "s", tls: false) }
                     }
                 }

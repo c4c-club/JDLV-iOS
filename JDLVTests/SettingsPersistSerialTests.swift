@@ -98,13 +98,13 @@ final class SettingsPersistSerialTests: XCTestCase {
         fake.delaysNs = [200_000_000, 10_000_000]   // A 慢 200ms，B 快 10ms
         let store = SettingsStore(defaults: freshDefaults("slowAB"), keychainWriter: fake)
 
-        store.updateSettings { $0.localPass = "A" }
-        store.updateSettings { $0.localPass = "B" }
+        store.updateSettings { $0.remotePass = "A" }
+        store.updateSettings { $0.remotePass = "B" }
         await awaitChainTail(store)
 
         XCTAssertEqual(fake.values(forKey: "settings:local_pass").last, "B",
                        "慢写 A 在先快写 B 在后 → 最终持久化 B")
-        XCTAssertEqual(store.settings.localPass, "B")
+        XCTAssertEqual(store.settings.remotePass, "B")
     }
 
     // MARK: 场景 2：慢 B + 快 A → 最终 A
@@ -115,16 +115,16 @@ final class SettingsPersistSerialTests: XCTestCase {
 
         // B 先请求但排队等待（先排一个慢占位写，模拟链上前置慢节点）
         fake.delaysNs = [10_000_000, 200_000_000]
-        store.updateSettings { $0.localPass = "placeholder" }
-        store.updateSettings { $0.localPass = "B" }   // 合并进占位节点
+        store.updateSettings { $0.remotePass = "placeholder" }
+        store.updateSettings { $0.remotePass = "B" }   // 合并进占位节点
         // A 快：链上已无待执行合并节点（执行中已清标记）→ 新节点 10ms
         try? await Task.sleep(nanoseconds: 30_000_000)   // 让占位节点进入执行（清合并标记）
-        store.updateSettings { $0.localPass = "A" }
+        store.updateSettings { $0.remotePass = "A" }
         await awaitChainTail(store)
 
         XCTAssertEqual(fake.values(forKey: "settings:local_pass").last, "A",
                        "B 在链上先执行、A 后执行 → 最终持久化 A")
-        XCTAssertEqual(store.settings.localPass, "A")
+        XCTAssertEqual(store.settings.remotePass, "A")
     }
 
     // MARK: 场景 3：写失败可见 + 重试成功
@@ -134,17 +134,17 @@ final class SettingsPersistSerialTests: XCTestCase {
         fake.failAt = [0]   // 第一次 local_pass 写失败（原子回滚路径）
         let store = SettingsStore(defaults: freshDefaults("fail"), keychainWriter: fake)
 
-        let r = await store.updateSettingsNow { $0.localPass = "X" }
+        let r = await store.updateSettingsNow { $0.remotePass = "X" }
         XCTAssertEqual(r, .failed, "Keychain 写失败 → FAILED")
         if case .failed = store.saveState {} else {
             XCTFail("saveState 必须 .failed，实际 \(store.saveState)")
         }
         XCTAssertFalse(store.secretWriteMessage.isEmpty, "写失败文案必须可见")
-        XCTAssertEqual(store.settings.localPass, "", "通道二写失败后内存不更新（原语义：写成功才更新）")
+        XCTAssertEqual(store.settings.remotePass, "", "通道二写失败后内存不更新（原语义：写成功才更新）")
 
         // 重试（无故障）→ 成功
         fake.failAt = []
-        let r2 = await store.updateSettingsNow { $0.localPass = "X" }
+        let r2 = await store.updateSettingsNow { $0.remotePass = "X" }
         XCTAssertEqual(r2, .saved, "重试可成功")
         if case .saved = store.saveState {} else {
             XCTFail("重试后 saveState 必须 .saved，实际 \(store.saveState)")
@@ -160,10 +160,10 @@ final class SettingsPersistSerialTests: XCTestCase {
             let fake = FakeKeychainWriter()
             let store = SettingsStore(defaults: freshDefaults("rapid\(round)"), keychainWriter: fake)
             for i in 1...50 {
-                store.updateSettings { $0.localPass = "v\(i)" }
+                store.updateSettings { $0.remotePass = "v\(i)" }
             }
             await awaitChainTail(store)
-            XCTAssertEqual(store.settings.localPass, "v50", "round \(round)：内存终值")
+            XCTAssertEqual(store.settings.remotePass, "v50", "round \(round)：内存终值")
             let wrote = fake.values(forKey: "settings:local_pass")
             XCTAssertEqual(wrote.last, "v50", "round \(round)：Keychain 终值")
             XCTAssertLessThanOrEqual(wrote.count, 50, "round \(round)：合并后不得超出请求数")
@@ -176,9 +176,9 @@ final class SettingsPersistSerialTests: XCTestCase {
         let fake = FakeKeychainWriter()
         fake.delaysNs = [50_000_000]
         let store = SettingsStore(defaults: freshDefaults("coalesce"), keychainWriter: fake)
-        store.updateSettings { $0.localPass = "v1" }   // 节点排队，50ms 慢写
-        store.updateSettings { $0.localPass = "v2" }   // 合并（不排新节点）
-        store.updateSettings { $0.localPass = "v3" }   // 合并
+        store.updateSettings { $0.remotePass = "v1" }   // 节点排队，50ms 慢写
+        store.updateSettings { $0.remotePass = "v2" }   // 合并（不排新节点）
+        store.updateSettings { $0.remotePass = "v3" }   // 合并
         await awaitChainTail(store)
 
         XCTAssertEqual(fake.values(forKey: "settings:local_pass"), ["v3"],

@@ -31,7 +31,6 @@ final class NetworkMonitorTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        OfflineGate.reset(now: 0)
     }
 
     override func tearDown() async throws {

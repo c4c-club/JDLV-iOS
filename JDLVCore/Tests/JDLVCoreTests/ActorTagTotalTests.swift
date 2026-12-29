@@ -43,16 +43,4 @@ final class ActorTagTotalTests: XCTestCase {
             "tag_name 有历史变体，不能作分组/排序键")
     }
 
-    /// localTagOrderHasTagIdTiebreaker：离线聚合 tiebreaker 按 mt.tag_id
-    func testLocalTagOrderHasTagIdTiebreaker() {
-        XCTAssertTrue(ActorTagSql.LOCAL_TAG_ORDER.contains("mt.tag_id ASC"))
-    }
-
-    /// localTaggedCountMatchesActorMoviesShape：本地计数 JOIN idx 两张关系表
-    func testLocalTaggedCountMatchesActorMoviesShape() {
-        let sql = ActorTagSql.LOCAL_COUNT_TAGGED
-        XCTAssertTrue(sql.contains("JOIN idx_movie_actors"))
-        XCTAssertTrue(sql.contains("JOIN idx_movie_tags"))
-        XCTAssertTrue(sql.contains("mt.tag_id = ?"))
-    }
 }

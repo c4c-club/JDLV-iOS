@@ -6,7 +6,7 @@ import XCTest
 //  - 不带任何 -JDLV_DEMO 参数（LaunchMode 严格判定下必然生产路径）；
 //  - 独立 UserDefaults suite + 独立 Keychain service（-JDLV_DEFAULTS_SUITE /
 //    -JDLV_KEYCHAIN_SERVICE）→ testImgMode 未开启（种子不含该键）、干净首启态；
-//  - 种子配置指向 CI ios job 的 MySQL 8 fixture（JDLV_TEST_MYSQL_*，库名 jdlv_app_it，
+//  - 种子配置指向 CI ios job 的 PostgreSQL 8 fixture（JDLV_TEST_MYSQL_*，库名 javdb_test，
 //    数据由单测 bundle 先行的 ProductionSmokeFixtureTests 准备）；
 //  - 断言：首页出现 fixture 真实标题「冒烟影片 S001」（不是 demo 标题）；
 //    设置页「测试连接」返回真实成功（含版本号、不含「演示模式」）；
@@ -21,10 +21,10 @@ final class ProductionSmokeUITests: XCTestCase {
 
     private func fixtureEnv() throws -> (host: String, port: Int, user: String, pass: String)? {
         let env = ProcessInfo.processInfo.environment
-        guard let host = env["JDLV_TEST_MYSQL_HOST"] else { return nil }
-        let port = Int(env["JDLV_TEST_MYSQL_PORT"] ?? "3306") ?? 3306
-        let user = env["JDLV_TEST_MYSQL_USER"] ?? "root"
-        let pass = env["JDLV_TEST_MYSQL_PASS"] ?? ""
+        guard let host = env["JDLV_TEST_PG_HOST"] else { return nil }
+        let port = Int(env["JDLV_TEST_PG_PORT"] ?? "5432") ?? 5432
+        let user = env["JDLV_TEST_PG_USER"] ?? "root"
+        let pass = env["JDLV_TEST_PG_PASS"] ?? ""
         return (host, port, user, pass)
     }
 
@@ -34,13 +34,12 @@ final class ProductionSmokeUITests: XCTestCase {
         let service = "svc_\(UUID().uuidString.prefix(8))"
 
         var seed: [String: Any] = [
-            "db_src": "remote",
             "remote_host": f.host,
             "remote_port": String(f.port),
             "remote_user": f.user,
             "remote_pass": f.pass,
-            "remote_jdb": "jdlv_app_it",
-            "remote_sht": "jdlv_app_it",
+            "remote_jdb": "javdb_test",
+            "remote_sht": "javdb_test",
             "db_ssl": false,
             "connect_timeout": 5,
             "query_timeout": 8,
@@ -64,10 +63,10 @@ final class ProductionSmokeUITests: XCTestCase {
         return app
     }
 
-    /// 生产冒烟底线：真实 MySQL fixture → 首页真实标题 + 测试连接真实成功
+    /// 生产冒烟底线：真实 PostgreSQL fixture → 首页真实标题 + 测试连接真实成功
     func testProductionHomeAndRealConnection() throws {
         guard let f = try fixtureEnv() else {
-            throw XCTSkip("本地无 MySQL fixture（CI ios job 注入 JDLV_TEST_MYSQL_*）")
+            throw XCTSkip("本地无 PostgreSQL fixture（CI ios job 注入 JDLV_TEST_MYSQL_*）")
         }
         let app = launchProduction(f)
 
@@ -75,9 +74,9 @@ final class ProductionSmokeUITests: XCTestCase {
         let searchTab = app.descendants(matching: .any)["tab_search"].firstMatch
         XCTAssertTrue(searchTab.waitForExistence(timeout: 20), "生产启动必须直达主界面（种子配置合法）")
 
-        // ② 首页出现 fixture 真实标题（生产 Q 链路真实查询 MySQL；demo 标题不得出现）
+        // ② 首页出现 fixture 真实标题（生产 Q 链路真实查询 PostgreSQL；demo 标题不得出现）
         // R5 P3：等待窗口 25→45s —— run 43331622094 证据：XCUITest automation session
-        // 卡顿 78s 后 MySQL 冷池建连 >25s；断言本身不变（必须出现真实 fixture 标题）
+        // 卡顿 78s 后 PostgreSQL 冷池建连 >25s；断言本身不变（必须出现真实 fixture 标题）
         let smokeTitle = app.staticTexts["冒烟影片 S001"]
         XCTAssertTrue(smokeTitle.waitForExistence(timeout: 45),
                       "首页必须出现 fixture 真实标题（生产数据链路）")
@@ -184,7 +183,7 @@ final class ProductionSmokeUITests: XCTestCase {
         }
         let label = result.label
         XCTAssertTrue(label.contains("✓"), "测试连接必须真实成功: \(label)")
-        XCTAssertTrue(label.contains("8."), "成功文案应含真实 MySQL 版本: \(label)")
+        XCTAssertTrue(label.contains("PostgreSQL") || label.contains("Database"), "成功文案应含真实 PostgreSQL 版本: \(label)")
         XCTAssertFalse(label.contains("演示模式"), "生产模式不得出现演示标注: \(label)")
 
         // ④ 搜索真实数据命中（生产查询链路二次佐证；键盘聚焦失败 → 跳过，不否定前 3 步）

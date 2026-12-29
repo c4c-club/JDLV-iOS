@@ -112,7 +112,7 @@ public final class SQLite {
 
     /// 打开（或创建）库。wal=true: PRAGMA journal_mode=WAL + synchronous=NORMAL
     /// 统一走 prepare/step 而非 exec——部分 ROM execSQL 对返回行语句直接抛的教训）。
-    /// wal=false: 保持 SQLite 默认 rollback journal（对齐 PageCache/LocalStore 无 onConfigure）。
+    /// wal=false: 保持 SQLite 默认 rollback journal（对齐 LocalStore 无 onConfigure）。
     public init(path: String, wal: Bool = true) throws {
         self.path = path
         var db: OpaquePointer?

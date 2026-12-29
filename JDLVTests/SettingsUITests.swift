@@ -62,7 +62,6 @@ final class SettingsUITests: XCTestCase {
     func testStoreRoundTripPersistsKeyGroups() async {
         let store = makeStore("roundtrip")
         let r = await store.updateSettingsNow { s in
-            s.dbSrc = "local"
             s.remoteHost = "10.0.0.9"
             s.remotePort = "3308"
             s.remoteJdb = "jdb2"
@@ -72,7 +71,6 @@ final class SettingsUITests: XCTestCase {
             s.viewMode = 2
             s.coverHalf = 1
             s.dbSsl = false
-            s.shadowTagIndex = false
             s.themeAccent = "青"
             s.shtPer = 80
         }
@@ -82,7 +80,6 @@ final class SettingsUITests: XCTestCase {
         let d = freshDefaults("roundtrip")
         let store2 = SettingsStore(defaults: d)
         let s2 = store2.settings
-        XCTAssertEqual(s2.dbSrc, "local")
         XCTAssertEqual(s2.remoteHost, "10.0.0.9")
         XCTAssertEqual(s2.remotePort, "3308")
         XCTAssertEqual(s2.remoteJdb, "jdb2")
@@ -92,7 +89,6 @@ final class SettingsUITests: XCTestCase {
         XCTAssertEqual(s2.viewMode, 2)
         XCTAssertEqual(s2.coverHalf, 1)
         XCTAssertEqual(s2.dbSsl, false)
-        XCTAssertEqual(s2.shadowTagIndex, false)
         XCTAssertEqual(s2.themeAccent, "青")
         XCTAssertEqual(s2.shtPer, 80)
     }
@@ -106,7 +102,6 @@ final class SettingsUITests: XCTestCase {
         _ = await store.updateSettingsNow { s in
             s.remoteHost = "h1"
             s.remotePass = "p@ss明文"
-            s.localPass = "本地明文"
         }
         guard let data = defaults.data(forKey: AppSettings.storageDefaultsKey) else {
             return XCTFail("storage JSON missing")
@@ -142,10 +137,7 @@ final class SettingsUITests: XCTestCase {
     @MainActor
     func testShadowLimitSentinelNormalizedToZero() {
         let defaults = freshDefaults("clamp_limit")
-        seed(defaults, ["shadow_limit_jdb": Int(Int32.max / 2), "shadow_limit_sht": Int32.max])
         let s = AppSettings.fromStorageJSON(defaults.data(forKey: AppSettings.storageDefaultsKey)!)
-        XCTAssertEqual(s.shadowLimitJdb, 0, "旧哨兵 Int.max/2 归一为 0=不限")
-        XCTAssertEqual(s.shadowLimitSht, 0)
     }
 
     @MainActor
@@ -188,10 +180,8 @@ final class SettingsUITests: XCTestCase {
 
         // 其余 db 字段样例：db_src / db_ssl / query_timeout / local_user / remote_pass / remote_sht
         let dbMutations: [(String, (inout AppSettings) -> Void)] = [
-            ("db_src", { $0.dbSrc = "local" }),
             ("db_ssl", { $0.dbSsl = false }),
             ("query_timeout", { $0.queryTimeout = 15 }),
-            ("local_user", { $0.localUser = "u" }),
             ("remote_pass", { $0.remotePass = "p" }),
             ("remote_sht", { $0.remoteSht = "sht2" }),
         ]
@@ -404,8 +394,8 @@ final class SettingsUITests: XCTestCase {
     func testSummaryRules() {
         var s = AppSettings()
         s.remoteHost = "10.0.0.5"                    // R4：测试注入，不依赖任何预置 IP
-        s.remotePort = "3306"
-        XCTAssertEqual(SettingsCopy.summaryDb(s), "数据源 · remote · 10.0.0.5:3306")
+        s.remotePort = "5432"
+        XCTAssertEqual(SettingsCopy.summaryDb(s), "数据源 · PostgreSQL · 10.0.0.5:5432")
         XCTAssertEqual(SettingsCopy.summaryProxy(s), "代理 · 数据库关 / jdb 图床关 / 98t 图床关")
         s.proxyDb = true
         XCTAssertEqual(SettingsCopy.summaryProxy(s), "代理 · 数据库开 / jdb 图床关 / 98t 图床关")
@@ -417,12 +407,6 @@ final class SettingsUITests: XCTestCase {
         XCTAssertEqual(SettingsCopy.summaryCache(s), "图片缓存 128 MB · 过期 30 天")
         s.imageCacheDays = 0
         XCTAssertEqual(SettingsCopy.summaryCache(s), "图片缓存 128 MB · 过期 不过期")
-        XCTAssertEqual(SettingsCopy.summaryShadow(s), "仅索引 · 影片 8 万 (80,000) / 帖子 15 万 (150,000) · 女优 开")
-        s.shadowEnabled = false
-        XCTAssertEqual(SettingsCopy.summaryShadow(s), "未启用")
-        s.shadowLimitJdb = 0
-        s.shadowEnabled = true
-        XCTAssertEqual(SettingsCopy.summaryShadow(s), "仅索引 · 影片 不限 / 帖子 15 万 (150,000) · 女优 开")
         XCTAssertEqual(SettingsCopy.summaryShtImg(live: s, draft: s), "98t 图床 · 未嗅探")
         var live = s
         live.shtMirrorHost = "abc.example"

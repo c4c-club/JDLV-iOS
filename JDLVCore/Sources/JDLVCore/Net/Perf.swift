@@ -5,7 +5,7 @@ import Foundation
 /// 输出格式: `"<name> | <ms>ms | <extra>"` 或 `"<name> | mark | <extra>"`。
 /// 维度约定（name 前缀）:
 ///   db.*      远程 MySQL 查询 (DbPool/Db.query)
-///   qcache.*  页缓存读写 (QCache/PageCache)
+///   qcache.*  远程页缓存指标（T07 后仅保留埋点）
 ///   semantic.* ONNX 推理 / 向量打分
 ///   vm.*      ViewModel 一次 fetch 起止 (含结果条数)
 ///   ui.*      页面进入 / 首批数据到位 (一次性 mark)

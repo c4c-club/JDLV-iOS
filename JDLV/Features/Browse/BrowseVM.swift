@@ -29,7 +29,7 @@ import JDLVCore
 //    tags≤500/years≤40）→ 失败 stale（source=stale）→ Q.filters()（source=assets，
 //    tags 由 categories 拍平 id/name/c=0 按 id 去重）；远程索引表空 → fallback=true。
 //  - R6 PHASE2：dataEpoch 自动刷新已移除；onDataEpoch 保留 no-op 防回归接缝（见 bind）。
-//  - 离线本地索引路径（LocalFilterSql/IdxDb 读源）为 P13 接线点：本阶段 Q.browse 内
+//  - 离线本地索引路径已移除（T07）；本阶段 Q.browse 内
 //    browseLocal 恒 nil，行为与 Android "本地库为空" 分支一致；VM 侧接口已留（source 协议）。
 //  - demo 模式（仅 DEBUG）：与生产同一 BrowseDataSource 协议注入 DemoStore.browse。
 //

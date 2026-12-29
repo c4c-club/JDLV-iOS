@@ -15,7 +15,7 @@ import JDLVCore
 //  - 竞态 rid：reqId 自增；apply/catch 先校验 rid != reqId → 整体丢弃（旧响应一律不写状态）。
 //  - 离线最小详情三级（B.9）：Q.movie 内部已实现（远程 → movieLocal 影子/索引 → 探活回落 →
 //    抛错）；VM 侧只消费 nil（空态「远程库未收录该影片」）与异常（ErrText）。
-//    TODO(P13)：ShadowDb.movieById 打开过的全字段详情回落当前在 Q.movieLocal 内恒 nil，
+//    T07 已移除离线 ShadowDb 回落；详情仅走远程 Q.movie。
 //    接线后无需改本 VM（三级回落语义在 Q 层）。
 //  - 收藏/已读走 FavStoreProtocol 注入：生产 LocalStore（BrowseMarks 单例宿主）、
 //    demo 模式写内存（MemoryFavStore）、测试注入假件。
@@ -405,7 +405,7 @@ final class MovieDetailVM: ObservableObject {
         } catch {
             guard rid == reqId else { return }
             loading = false
-            // TODO(P13)：ShadowDb 全字段详情回落当前在 Q.movieLocal 内恒 nil —— 接线后
+            // T07：离线 ShadowDb 全字段详情回落已移除；仅远程 Q.movie。
             // 三级回落语义保持不变（Q 层），本 VM 只消费最终异常。
             self.error = ErrText.of(error)
         }

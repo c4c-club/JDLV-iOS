@@ -125,7 +125,7 @@ final class ProxyProbeTests: XCTestCase {
         // 本用例锁定目标选择与 DB 设置无关）
         var s = AppSettings()
         s.remoteHost = "192.168.1.1"
-        s.remotePort = "3306"
+        s.remotePort = "5432"
         XCTAssertNil(ProxyProbe.target(of: s), "未配图床 → 不探测（与数据库配置无关）")
     }
 }

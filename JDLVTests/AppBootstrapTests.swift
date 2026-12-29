@@ -69,7 +69,6 @@ final class AppBootstrapTests: XCTestCase {
         KeychainStore.delete("settings:local_pass")
         KeychainStore.delete("settings:remote_pass")
         KeychainStore.delete("lock_secret")
-        OfflineGate.reset(now: 0)
     }
 
     override func tearDown() async throws {
@@ -118,47 +117,6 @@ final class AppBootstrapTests: XCTestCase {
         s.remoteUser = "u_it"
         s.remotePass = ""
         XCTAssertNil(AppBootstrap.mysqlSettings(s), "remote pass 空 → nil（remote 源仍要求非空）")
-    }
-
-    // MARK: 2b. 空口令四象限（R5 P2 规则 A：local 允许空口令 / remote 仍必须非空）
-
-    /// 本地 + 空口令 → 放行（MySQLPool 空串 → 发 nil）
-    func testEmptyPasswordLocalAllowed() {
-        var s = fixtureSettings()
-        s.dbSrc = "local"
-        s.localHost = "127.0.0.1"
-        s.localPort = "3306"
-        s.localUser = "root"
-        s.localPass = ""
-        s.localJdb = "jdb_local"
-        s.localSht = "sht_local"
-
-        XCTAssertFalse(s.setupRequired, "local 源空口令不得触发首启门禁")
-        let p = AppBootstrap.mysqlSettings(s)
-        XCTAssertNotNil(p, "local + 空口令必须放行（规则 A）")
-        XCTAssertEqual(p?.pass, "", "空口令原样透传（MySQLPool 层空串 → 发 nil）")
-
-        // remote 侧 setupRequired 对照：同字段空 pass 必须拦截
-        var r = fixtureSettings()
-        r.remotePass = ""
-        XCTAssertTrue(r.setupRequired, "remote 源空口令必须触发首启门禁")
-    }
-
-    /// 本地 + 有口令 → 放行
-    func testPasswordLocalPasses() {
-        var s = fixtureSettings()
-        s.dbSrc = "local"
-        s.localHost = "127.0.0.1"
-        s.localPort = "3306"
-        s.localUser = "app"
-        s.localPass = "lp_it"
-        s.localJdb = "jdb_local"
-        s.localSht = "sht_local"
-
-        XCTAssertFalse(s.setupRequired)
-        let p = AppBootstrap.mysqlSettings(s)
-        XCTAssertNotNil(p, "local + 有口令放行")
-        XCTAssertEqual(p?.pass, "lp_it")
     }
 
     /// remote + 空口令 → 拒绝（模型 + 映射双路径）
@@ -305,20 +263,20 @@ final class AppBootstrapTests: XCTestCase {
 
     func testRealMySQLFixtureQueryAndCheck() async throws {
         let env = ProcessInfo.processInfo.environment
-        guard let host = env["JDLV_TEST_MYSQL_HOST"] else {
+        guard let host = env["JDLV_TEST_PG_HOST"] else {
             throw XCTSkip("本地无 MySQL fixture（CI ios job 注入 JDLV_TEST_MYSQL_*）")
         }
-        let port = Int(env["JDLV_TEST_MYSQL_PORT"] ?? "3306") ?? 3306
-        let user = env["JDLV_TEST_MYSQL_USER"] ?? "root"
-        let pass = env["JDLV_TEST_MYSQL_PASS"] ?? ""
+        let port = Int(env["JDLV_TEST_PG_PORT"] ?? "5432") ?? 3306
+        let user = env["JDLV_TEST_PG_USER"] ?? "root"
+        let pass = env["JDLV_TEST_PG_PASS"] ?? ""
 
         var s = AppSettings()
         s.remoteHost = host
         s.remotePort = String(port)
         s.remoteUser = user
         s.remotePass = pass
-        s.remoteJdb = "jdlv_app_it"
-        s.remoteSht = "jdlv_app_it"
+        s.remoteJdb = "javdb_test"
+        s.remoteSht = "javdb_test"
         s.dbSsl = false
         s.connectTimeout = 5
         s.queryTimeout = 8
@@ -339,6 +297,6 @@ final class AppBootstrapTests: XCTestCase {
         XCTAssertEqual(p?.port, port)
         XCTAssertEqual(p?.user, user)
         XCTAssertEqual(p?.pass, pass)
-        XCTAssertEqual(p?.jdbDb, "jdlv_app_it")
+        XCTAssertEqual(p?.jdbDb, "javdb_test")
     }
 }

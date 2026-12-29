@@ -422,12 +422,12 @@ final class ProxyTunnelTests: XCTestCase {
     @MainActor
     func testRealMySQLThroughTunnel() async throws {
         let env = ProcessInfo.processInfo.environment
-        guard let host = env["JDLV_TEST_MYSQL_HOST"] else {
+        guard let host = env["JDLV_TEST_PG_HOST"] else {
             throw XCTSkip("本地无 MySQL fixture（CI ios job 注入 JDLV_TEST_MYSQL_*）")
         }
-        let port = Int(env["JDLV_TEST_MYSQL_PORT"] ?? "3306") ?? 3306
-        let user = env["JDLV_TEST_MYSQL_USER"] ?? "root"
-        let pass = env["JDLV_TEST_MYSQL_PASS"] ?? ""
+        let port = Int(env["JDLV_TEST_PG_PORT"] ?? "5432") ?? 3306
+        let user = env["JDLV_TEST_PG_USER"] ?? "root"
+        let pass = env["JDLV_TEST_PG_PASS"] ?? ""
 
         let fake = FakeSocks5Server()
         try await fake.start()
@@ -441,8 +441,8 @@ final class ProxyTunnelTests: XCTestCase {
         s.remotePort = String(port)
         s.remoteUser = user
         s.remotePass = pass
-        s.remoteJdb = "jdlv_app_it"
-        s.remoteSht = "jdlv_app_it"
+        s.remoteJdb = "javdb_test"
+        s.remoteSht = "javdb_test"
         s.dbSsl = false
         s.connectTimeout = 5
         s.queryTimeout = 8

@@ -30,7 +30,6 @@ final class KeychainLaunchTests: XCTestCase {
     override func setUp() {
         super.setUp()
         KeychainStore.fault = KeychainStore.Fault()
-        KeychainStore.delete("settings:local_pass")
         KeychainStore.delete("settings:remote_pass")
         KeychainStore.delete("lock_secret")
     }
@@ -86,23 +85,18 @@ final class KeychainLaunchTests: XCTestCase {
         let store = SettingsStore(defaults: freshDefaults("partial"))
         // 前置：写入三个口令旧值
         _ = await store.updateSettingsNow { s in
-            s.localPass = "old-local"
             s.remotePass = "old-remote"
             s.lockSecret = "old-lock"
         }
-        XCTAssertEqual(try XCTUnwrap(KeychainStore.getResult(SecretKeyStr.local).get()), "old-local")
         XCTAssertEqual(try XCTUnwrap(KeychainStore.getResult(SecretKeyStr.lock).get()), "old-lock")
 
         // 第 3 键失败 → 前两键必须回滚
         KeychainStore.fault.failKeys = ["lock_secret"]
         let r = await store.updateSettingsNow { s in
-            s.localPass = "new-local"
             s.remotePass = "new-remote"
             s.lockSecret = "new-lock"
         }
         XCTAssertEqual(r, .failed)
-        XCTAssertEqual(try XCTUnwrap(KeychainStore.getResult(SecretKeyStr.local).get()), "old-local",
-                       "已写键必须回滚")
         XCTAssertEqual(try XCTUnwrap(KeychainStore.getResult(SecretKeyStr.remote).get()), "old-remote",
                        "已写键必须回滚")
         XCTAssertEqual(try XCTUnwrap(KeychainStore.getResult(SecretKeyStr.lock).get()), "old-lock")
@@ -110,7 +104,6 @@ final class KeychainLaunchTests: XCTestCase {
 
     /// 测试键名（KeychainStore.SecretKey 是 SettingsStore 私有）
     private enum SecretKeyStr {
-        static let local = "settings:local_pass"
         static let remote = "settings:remote_pass"
         static let lock = "lock_secret"
     }
@@ -149,7 +142,7 @@ final class KeychainLaunchTests: XCTestCase {
         await waitLoaded(store)
 
         // DB 口令按空处理（设置页显示「未设置」）；lock 默认未启用 → 一并清；标记已写
-        XCTAssertEqual(store.settings.localPass, "", "重装代际 local 口令必须为空")
+        XCTAssertEqual(store.settings.remotePass, "", "重装代际 remote 口令必须为空")
         XCTAssertEqual(store.settings.remotePass, "", "重装代际 remote 口令必须为空")
         assertKeyGone(SecretKeyStr.local, "local_pass")
         assertKeyGone(SecretKeyStr.remote, "remote_pass")
@@ -265,11 +258,7 @@ final class KeychainLaunchTests: XCTestCase {
         XCTAssertTrue(s.setupRequired, "空库名必须引导")
         s.remoteJdb = "javdb"
 
-        s.dbSrc = "local"
-        s.localUser = "root"
-        s.localPort = "0"
-        XCTAssertTrue(s.setupRequired, "local 端口非法必须引导")
-        s.localPort = "3306"
+
         XCTAssertFalse(s.setupRequired)
     }
 

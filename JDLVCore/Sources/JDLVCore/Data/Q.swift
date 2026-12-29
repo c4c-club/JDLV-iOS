@@ -10,7 +10,7 @@ import Foundation
 //   Android 值为 null 的键（如 browse 的 anchor）存 NSNull()；携带嵌套结构的详情行
 //   （movie/shtThread/actor 的 actor 键）基行经 jrow() 摊平为 [String: Any]（Row 的
 //   SQLValue 容器装不下嵌套列表，且不可改 Row.swift）。
-// - 离线本地索引路径（IdxDb/ShadowDb/Indexer）为 P5 接线点：当前本地索引恒为空，
+// - 离线本地索引路径已移除（T07）；仅保留远程 PG 查询。
 //   行为与 Android "本地库为空" 分支完全一致（返回 nil/0/空集或抛出同文案错误），
 //   每个接线点均以 TODO(P5) 标注。
 // - search/searchCount/shtBrowse/shtBrowseCount/shtSemantic 的搜索委托调用集中在
@@ -972,7 +972,7 @@ public enum Q {
     }
 
     // MARK: - B.22 actorTagCount〔公开〕（jdb）
-    // ★ S14-P8: 女优标签总数 (COUNT(DISTINCT tag_id)); 离线走 IdxDb.actorTagCount。
+    // ★ S14-P8: 女优标签总数 (COUNT(DISTINCT tag_id))；仅远程 PG 查询。
     // 模板 id：jdb.actor.main；计数 → jdb.actor.tags.count(idx)。
 
     public static func actorTagCount(aid: String) async -> Int64 {
@@ -1090,7 +1090,7 @@ public enum Q {
     // MARK: - B.28 shtThread〔公开〕（sht）
     // 模板 id：main sht.detail.main(pk)；magnets sht.detail.magnets；ed2k sht.detail.ed2k；
     // images sht.detail.images；videos sht.detail.videos。
-    // 注意：离线只走 ShadowDb，没有 IdxDb 最小详情兜底（与 movie 的双层兜底不同）。
+    // 注意：仅远程 PG 查询，无离线索引兜底。
     // 无分页、无 COUNT。
 
     public static func shtThread(tid: String) async throws -> [String: Any]? {
@@ -1192,7 +1192,7 @@ public enum Q {
             ws.append("t.\"type\" = ?")
             params.append(.string(type))
         }
-        // ★ S2: 标题词走 MATCH (≥2 字); 单字无法 FTS, 忽略 (不做 10s 级全表 LIKE)
+        // ★ S2: 标题/女优词走 ILIKE 转义搜索（PG pg_trgm/顺序扫描），不再使用 MySQL MATCH。
         // ★ R8: 新库 FTS 索引 ft_threads_search = (title, \"type\", board_name)；单列 MATCH 报 1191
         // T06：导出关键词 PG LIKE（多词 AND，三列 ILIKE 包含；输入经 PgLike 转义，不写 ESCAPE）
         for w in ShtSearch.words(q: q) where w.count >= 2 {

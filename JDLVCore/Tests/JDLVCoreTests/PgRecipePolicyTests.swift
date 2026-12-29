@@ -12,7 +12,7 @@ final class PgRecipePolicyTests: XCTestCase {
         var row = Row()
         row["host"] = SQLValue.string("img.example.com")
         row["recipe_version"] = SQLValue.int(0)
-        row["recipe_json"] = SQLValue.string("{}")
+        row["recipe_json"] = SQLValue.string("{\"status\":\"dead\"}")
         let snap = ShtRecipeSnapshotBuilder.build(from: [row])
         XCTAssertTrue(snap.isDisabled("img.example.com"), "v0 终结标记必须禁用 host")
         XCTAssertNil(snap.recipe(forHost: "img.example.com"))
