@@ -3,7 +3,6 @@ import Foundation
 //
 //  SQLite.swift —— sqlite3 C API 薄封装（P5 本地存储层唯一触碰 sqlite 的文件）。
 //
-//  对齐 Android: 四库各自 SQLiteOpenHelper（IdxDb/ShadowDb/EmbStore 开 WAL+synchronous=NORMAL,
 //  LocalStore/PageCache 走默认 journal）; busy_timeout Android 未显式设 → iOS 统一 5000ms
 //  （多连接并发写时的防御, 刻意差异, 见移植报告）。
 //
@@ -112,7 +111,6 @@ public final class SQLite {
     private var inTransaction = false
 
     /// 打开（或创建）库。wal=true: PRAGMA journal_mode=WAL + synchronous=NORMAL
-    /// （对齐 Android IdxDb/ShadowDb/EmbStore 的 onConfigure; journal_mode 返回结果行,
     /// 统一走 prepare/step 而非 exec——部分 ROM execSQL 对返回行语句直接抛的教训）。
     /// wal=false: 保持 SQLite 默认 rollback journal（对齐 PageCache/LocalStore 无 onConfigure）。
     public init(path: String, wal: Bool = true) throws {

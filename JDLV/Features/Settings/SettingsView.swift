@@ -267,7 +267,6 @@ enum SettingsCopy {
     static let semThreshold5 = "0.05 (宽松)"
     static let semThreshold10 = "0.10 (推荐)"
     static let semThreshold20 = "0.20 (严格)"
-    // T08：向量缓存/容量 UI 文案已移除（T12 同步 EmbStore）
 
     // MARK: ⑦ 缓存（§10 逐字）
 

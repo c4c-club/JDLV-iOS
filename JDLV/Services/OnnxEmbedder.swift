@@ -28,8 +28,10 @@ import JDLVCore
 import OnnxRuntimeBindings
 
 /// SemEmbedder 生产实现（ORT 推理）。
-public final class OnnxEmbedder: SemEmbedder {
+public final class OnnxEmbedder: ShtSemanticEmbedder {
 
+    /// 进程共享推理实例（AppBootstrap 注入到 Q.semanticEmbedder；加载状态机保留）
+    public static let shared = OnnxEmbedder()
     public static let DIR = "semantic"
     public static let MODEL = "model.onnx"
     public static let TOK = "tokenizer.json"

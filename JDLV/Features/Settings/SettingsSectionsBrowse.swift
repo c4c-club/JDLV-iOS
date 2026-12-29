@@ -5,8 +5,8 @@
 //  P12：设置页 ⑤ 浏览与搜索（§8）/ ⑥ 语义搜索模型（§9）/ ⑦ 缓存（§10）/ ⑧ 关于（§12）。
 //
 //  - ⑥ 三步竖排导入（.fileImporter → 拷贝到 Application Support/semantic/，FileManager）+
-//    高级折叠（默认收起；sem_threshold 走 updateSettings 轻量通道，emb_cache_mb 走 autoSave
-//    并立即更新 EmbStore.maxBytes + prune 至 90%，S15-14）。
+//    高级折叠（默认收起；sem_threshold 走 updateSettings 轻量通道）。
+//    T12：本地向量缓存已移除；语义检索直接在 PG halfvec(384) HNSW 执行，设置页只保留阈值/模型导入。
 //  - ⑧ 关于：版本 CFBundleShortVersionString + 测试图片模式（仅 DEBUG 显示）；
 //    开关切换清 TestImages 缓存即时生效，Toast 文案逐字；开启时挂 "testImageModeOn"
 //    accessibilityIdentifier（P13 截图前置锚点）。
@@ -233,7 +233,6 @@ struct SemanticModelCard: View {
                         store.updateSettings { $0.semThreshold = n }
                     }
                 }
-                // T08：已删除向量缓存容量下拉与清空按钮（EmbStore 清理由 T12 一并移除）
             }
         }
         .fileImporter(isPresented: $showModelPicker,

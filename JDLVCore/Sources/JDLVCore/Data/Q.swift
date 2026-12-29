@@ -23,7 +23,16 @@ public struct QRuntimeError: Error, CustomStringConvertible {
     public var description: String { message }
 }
 
+/// T12：PG HNSW 语义检索使用的查询向量嵌入器（App 层 OnnxEmbedder 实现；Core 侧协议避免反向依赖）。
+public protocol ShtSemanticEmbedder: AnyObject {
+    /// 查询文本 → L2 归一化的 384 维向量；模型未就绪/推理失败返回 nil。
+    func embed(_ text: String) async -> [Float]?
+}
+
 public enum Q {
+    /// T12：App 启动时注入的查询嵌入器（OnnxEmbedder.shared）。
+    public static var semanticEmbedder: (any ShtSemanticEmbedder)?
+
 
     // MARK: - B.0 常量
 
@@ -1538,23 +1547,107 @@ extension Q {
         try await JdbSearch.count(q: q, scope: scope)
     }
 
-    // MARK: B.25 shtSemantic〔公开〕（sht，委托 SemanticEngine）
-    // 模板族：sht.sem.cand / sht.sem.emb / sht.sem.fp（+ 详情取行用 sht.detail.*）。
-    // null = 模型未导入，调用方明确提示，禁止静默降级。
-    // TODO(P7/P8): SemanticEngine 接线（doc 03 §5 两段式：候选 idx_date → 向量二进制
-    // PK IN 拉取 → EmbStore 4 线程并行打分）。采用签名：
-    //   SemanticEngine.search(tt:listCols:main:cat:type:hasMagnet:q:page:per:cand:threshold:)
-    //   async -> SemanticEngine.Result?（Result { items/covers/page/per/hits/cand/threshold/note }）
-    // 返回映射（Android 逐字）：["items": r.items, "total": Int64(r.hits), "page": r.page,
-    //   "per_page": r.per, "covers": r.covers, "approx": true, "derived": r.note]。
-    // 当前语义模型未导入（ORT 在后续阶段）→ 与 Android SemanticEngine.search 返回 null 一致。
+    // MARK: B.25 shtSemantic〔公开〕（T12: PG halfvec HNSW 直查，不再两段式/本地向量）
+    /// 生成 PG halfvec(384) + HNSW ORDER BY 的语义检索 SQL 与参数（纯函数，供 SqlPolicy/单测使用）。
+    /// 先内层从 thread_embs JOIN threads 取最近 cand 个候选（按 halfvec 余弦距离 ASC），
+    /// 再按阈值过滤并按距离分页；向量全程留在 PG，仅取本页元数据。
+    static func shtSemanticQuery(
+        cols: String, threadsTable: String, embsTable: String,
+        main: String, cat: String, type: String, hasMagnet: Bool,
+        vectorText: String, threshold: Float, cand: Int, per: Int, page: Int
+    ) -> (sql: String, params: [SQLValue?]) {
+        let colList = cols.split(separator: ",").map { c -> String in
+            let c = c.trimmingCharacters(in: .whitespacesAndNewlines)
+            return c.hasPrefix("t.") ? c : "t.\(c)"
+        }.joined(separator: ", ")
+        var whereClause: [String] = []
+        var filterParams: [SQLValue?] = []
+        if hasMagnet { whereClause.append("t.magnet_count > 0") }
+        if !main.isEmpty {
+            whereClause.append("COALESCE(NULLIF(TRIM(t.board), ''), t.cat_name) = ?")
+            filterParams.append(.string(main))
+        }
+        if !cat.isEmpty {
+            whereClause.append("t.board_name = ?")
+            filterParams.append(.string(cat))
+        }
+        if !type.isEmpty {
+            whereClause.append("t.\"type\" = ?")
+            filterParams.append(.string(type))
+        }
+        let w = whereClause.isEmpty ? "" : " WHERE " + whereClause.joined(separator: " AND ")
+        let expr = "e.vec::halfvec(384) <=> CAST(? AS halfvec(384))"
+        let nearestLimit = max(1, cand)
+        let pageLimit = max(1, per)
+        let offset = max(0, (max(1, page) - 1) * pageLimit)
+        // NOTE: the inner ORDER BY is a bare halfvec distance expression (HNSW partial index match);
+        // distance is computed once per row in nearest and reused by outer WHERE/pagination.
+        let sql =
+            "WITH nearest AS MATERIALIZED (" +
+            "SELECT \(colList.isEmpty ? "t.tid" : colList), " +
+            "\(expr) AS distance, (1 - (\(expr)) AS score " +
+            "FROM \(embsTable) e JOIN \(threadsTable) t ON t.tid = e.tid" +
+            "\(w) ORDER BY \(expr) ASC LIMIT ?) " +
+            "SELECT *, score AS sim, COUNT(*) OVER() AS total_hits FROM nearest " +
+            "WHERE score >= ? ORDER BY distance ASC, tid DESC NULLS LAST LIMIT ? OFFSET ?"
+        let params: [SQLValue?] = [.string(vectorText), .string(vectorText)]
+            + filterParams + [.string(vectorText), .int(Int64(nearestLimit)),
+                              .double(Double(threshold)), .int(Int64(pageLimit)), .int(Int64(offset))]
+        return (sql, params)
+    }
 
+    /// T12：PG halfvec HNSW 直查（必需本地 ORT 查询向量；模型未就绪抛 SemanticUnavailableError，
+    /// 不静默降级模糊；空结果返回空 items/total=0 空态）。
+    /// 参数口径：main/cat/type/hasMagnet 走 threads 筛选；threshold 闭区间包含；cand 为 HNSW
+    /// 近邻候选上限（保留旧参数语义）；page/per 为近似结果分页（每页默认 20）；
+    /// 旧 sort/anchor/fp 两段式参数不参与（HNSW 固定按距离升序，无锚点、无本地指纹/缓存）。
     public static func shtSemantic(
         main: String = "", cat: String = "", type: String = "",
         hasMagnet: Bool = false, q: String = "", page: Int = 1,
         per: Int = 20, cand: Int = 3000, threshold: Float = 0.10
-    ) async -> [String: Any]? {
-        return nil   // TODO(P7/P8): SemanticEngine.search(...) ?: return null
+    ) async throws -> [String: Any]? {
+        let qs = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !qs.isEmpty else {
+            return ["items": [Row](), "covers": [String: String](), "page": max(1, page),
+                    "per_page": max(1, per), "total": Int64(0), "hits": Int64(0),
+                    "cand": Int64(0), "threshold": threshold, "approx": true,
+                    "derived": "空查询", "note": "空查询"]
+        }
+        guard let embedder = semanticEmbedder else {
+            throw SemanticUnavailableError(
+                "语义模型未导入或加载失败 — 请到 设置 → 语义搜索模型 导入")
+        }
+        guard let vector = await embedder.embed(qs), vector.count == 384 else {
+            throw SemanticUnavailableError(
+                "语义模型未导入或加载失败 — 请到 设置 → 语义搜索模型 导入")
+        }
+        // 向量文本参数（CAST 前为字符串）；固定小数位并去除多余尾零，避免 locale 与过大长度。
+        let vectorText = "[" + vector.map { v -> String in
+            let s = String(format: "%.9g", locale: Locale(identifier: "en_US_POSIX"), Double(v))
+            return s == "-0" ? "0" : s
+        }.joined(separator: ",") + "]"
+        let tt = await Db.tableOf("sht", "threads")
+        let te = await Db.tableOf("sht", "thread_embs")
+        let listCols = await shtListCols(tt)
+        let pageN = max(1, page)
+        let perN = max(1, per)
+        let candN = max(1, min(cand, 10000))
+        let (sql, params) = shtSemanticQuery(
+            cols: listCols, threadsTable: tt, embsTable: te,
+            main: main, cat: cat, type: type, hasMagnet: hasMagnet,
+            vectorText: vectorText, threshold: threshold,
+            cand: candN, per: perN, page: pageN)
+        let rows = try await Db.query("sht", sql, params)
+        let hits = rows.first.map { $0.i("total_hits") } ?? 0
+        let covers = try await ShtSearch.fetchCovers(
+            tids: rows.map { $0.s("tid") }.filter { !$0.isEmpty })
+        let note = "PG HNSW · 命中 \(hits) / 候选上限 \(candN) · 阈值 \(threshold)"
+        return [
+            "items": rows, "covers": covers, "page": pageN, "per_page": perN,
+            "total": hits, "hits": hits, "cand": Int64(candN),
+            "threshold": threshold, "approx": true,
+            "derived": note, "note": note,
+        ]
     }
 
     // MARK: B.26 shtBrowse〔公开〕（sht）
@@ -1594,7 +1687,7 @@ extension Q {
         if mode == "semantic" && !qs.isEmpty && !isTid {
             // ★ S4: 模型未导入 → 明确业务态 (上层提示去设置导入), **禁止静默降级模糊**
             // （语义模式：tid 直达优先，isTid 时跳过语义）
-            if let r = await shtSemantic(
+            if let r = try await shtSemantic(
                 main: main, cat: cat, type: type, hasMagnet: hasMagnet,
                 q: qs, page: page, per: per, cand: cand, threshold: threshold) {
                 return r

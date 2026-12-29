@@ -77,6 +77,8 @@ enum AppBootstrap {
             hasNetwork: { AppBootstrap.network.online })
         CdnRewrite.settingsProvider = { snapshotBox.cdnSettings }
         CdnRewrite.applyHostOnly()
+        // T12：语义检索的查询向量在本地 ORT 生成；向量比较/排序在 PG halfvec(384) HNSW 完成。
+        Q.semanticEmbedder = OnnxEmbedder.shared
         // T07：本机影子库/索引已移除，不再注入本地首页兜底数据源
     }
 

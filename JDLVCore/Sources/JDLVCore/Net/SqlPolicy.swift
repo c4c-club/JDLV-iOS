@@ -207,10 +207,8 @@ public enum SqlPolicy {
             reg("sht.detail.images", #"select url from (sht_)?thread_images where tid = \? order by ordinal asc nulls last limit \d+"#, "idx", "T06: images 按 ordinal 排序 LIMIT 200"),
             reg("sht.detail.videos", #"select url from (sht_)?thread_videos where tid = \?"#, "idx", "videos PK(tid,url) 前缀"),
             reg("sht.covers", #"select tid, min\(url\) url from (sht_)?thread_images where tid in \(.+\) group by tid"#, "idx", "PK(tid,url) 前缀 IN"),
-            // sht 语义
-            reg("sht.sem.cand", #"select tid from (sht_)?threads( where .*)? order by post_date desc nulls last limit \?"#, "idx", "idx_date 候选 (不 JOIN)"),
-            reg("sht.sem.emb", #"select tid, emb from sht_thread_embs where tid in \(.+\)"#, "pk", "PK IN 二进制拉取"),
-            reg("sht.sem.fp", #"select .* from (sht_)?sem_meta limit 1"#, "probe", "模型指纹探测"),
+            // sht 语义（T12: PG thread_embs.vec::halfvec(384) HNSW 直查；不再有旧本地 int8 两段式 SQL）
+            reg("sht.sem.hnsw", #"with nearest as materialized \(select t\..+, .+ from (sht_)?thread_embs e join (sht_)?threads t on t\.tid = e\.tid( where .+)? order by e\.vec::halfvec\(384\) <=> cast\(\? as halfvec\(384\)\) asc limit \?\) select \*, score as sim, count\(\*\) over\(\) as total_hits from nearest where score >= \? order by distance asc, tid desc nulls last limit \? offset \?"#, "hnsw", "T12: pgvector halfvec HNSW 语义检索（当前查询向量嵌入）"),
             // ★ R9: 98t 图片下载配方快照（引擎 img_download_recipe 镜像, ≤2k 行）
             reg("sht.img.recipes", #"select host, recipe_version, recipe_json from img_download_recipe"#, "probe", "图片下载配方快照 (R9 引擎移植)"),
             // sht 导出
