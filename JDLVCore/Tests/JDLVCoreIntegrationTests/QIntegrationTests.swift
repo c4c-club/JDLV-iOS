@@ -224,7 +224,7 @@ final class QIntegrationTests: XCTestCase {
         "user_name VARCHAR(128), score INT, likes_count INT, content TEXT, created_at DATETIME)"
 
     static let shtThreadsDDL =
-        "CREATE TABLE sht_threads (tid BIGINT UNSIGNED PRIMARY KEY, title VARCHAR(255), " +
+        "CREATE TABLE threads (tid BIGINT UNSIGNED PRIMARY KEY, title VARCHAR(255), " +
         "cat_name VARCHAR(64), board VARCHAR(32), board_name VARCHAR(64), " +
         "`type` VARCHAR(32), post_date DATETIME, last_checked DATETIME, magnet_count INT, " +
         "article_words INT, paywalled TINYINT, author VARCHAR(128), article MEDIUMTEXT, " +
@@ -416,7 +416,7 @@ final class QIntegrationTests: XCTestCase {
                 "(6,'week','2025-W23',1,'m07','abp-003','演示影片 Epsilon',8.0,'https://img/t7.jpg','userE',5,45,'周榜第一','2025-06-02 08:00:00')," +
                 "(7,'week','2025-W23',2,'m01','abp-001','演示影片 Alpha',8.5,'https://img/t1.jpg','userF',4,22,'周榜第二','2025-06-02 08:05:00')",
             // 98t 帖子（board NULL 一条；无磁力两条；article JSON 一条）
-            "INSERT INTO sht_threads (tid, title, cat_name, board, board_name, `type`, post_date, " +
+            "INSERT INTO threads (tid, title, cat_name, board, board_name, `type`, post_date, " +
                 "last_checked, magnet_count, article_words, paywalled, author, article) VALUES " +
                 "(1001,'Tokyo Hot Collection','有码原创','tc','亚洲无码原创','磁力链接','2025-06-01 12:00:00','2025-06-02 08:00:00',3,500,0,'userA'," +
                 "'[{\"t\":\"第一段正文\"},{\"i\":\"https://img/x1.jpg\",\"sz\":120}]')," +

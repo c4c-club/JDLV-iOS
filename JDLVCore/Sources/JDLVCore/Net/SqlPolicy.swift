@@ -123,18 +123,18 @@ public enum SqlPolicy {
             reg("jdb.top250.count", #"select count\(\*\) c from rankings_top250 r join movies m on m\.id = r\.movie_id( where m\.year = \?)?"#, "small", "TOP250 计数 (年份筛选)"),
             reg("jdb.top250.years", #"select m\.year, count\(\*\) c from rankings_top250 r join movies m on m\.id = r\.movie_id group by m\.year order by m\.year desc nulls last"#, "small", "TOP250 年份分布"),
             // jdb 搜索
-            reg("jdb.search.number", #"select .* from movies m where m\.number like \? order by m\.number( asc nulls last)?(, m\.id( asc nulls last)?)? limit \? offset \?"#, "idx", "idx_movies_number 前缀"),
+            reg("jdb.search.number", #"select .* from movies m where m\.number_norm like upper\(replace\(\?, '-', ''\)\) \|\| '%' order by m\.number asc nulls last(, m\.id asc nulls last)? limit \? offset \?"#, "idx", "T06: number_norm 前缀 (number_norm 生成列)"),
             // ★ R8: 新库 FTS 索引 ft_movies_title = (title, origin_title)；旧 (title, number) 已不存在 (1191)
-            reg("jdb.search.fts", #"select .* from movies m where match\(m\.title, m\.origin_title\) against \(.* order by .* limit \? offset \?"#, "fts", "ft_movies_title BOOLEAN (R8 新库)"),
+            reg("jdb.search.fts", #"select .* from movies m where (m\.title ilike \? or m\.origin_title ilike \?)( and \(m\.title ilike \? or m\.origin_title ilike \?\))* order by .* limit \? offset \?"#, "idx", "T06: PG 默认标题多词 AND ILIKE (替代 FTS)"),
             reg("jdb.search.derived", #"select .* from \(select id from movies order by release_date desc nulls last(, id desc nulls last)? limit \d+\) k join movies m on m\.id = k\.id( where .*)? order by .* limit \? offset \?"#, "derived", "最近 N 部派生表内二次运算"),
-            reg("jdb.search.actor.ids", #"select id from actors where name like \? or aliases like \? or other_name like \? limit \d+"#, "prefix", "女优名前缀 (≤50 人)"),
+            reg("jdb.search.actor.ids", #"select id from actors where name ilike \? or aliases ilike \? or other_name ilike \? limit \d+"#, "prefix", "T06: 女优名前缀 ILIKE（≤50 人）"),
             reg("jdb.search.actor.movies", #"select .* from movies m where m\.id in \(select movie_id from movie_actors where actor_id in \(.+\)\) order by .* limit \? offset \?"#, "idx", "idx_actor IN + PK 回表"),
             reg("jdb.search.tag.movies", #"select .* from movies m where m\.id in \(select movie_id from movie_tags where tag_id = \?\) order by .* limit \? offset \?"#, "idx", "idx_tag IN + PK 回表"),
-            reg("jdb.search.all.union", #"select .* from \(\(select m\.id from movies m where m\.number like \? order by m\.number.*\) union distinct .*\) u( order by id.*)?( limit \d+)?"#, "derived", "三路 UNION 归并 (每路 ≤400; R8 新 FTS 列)"),
+            reg("jdb.search.all.union", #"select .* from \(\(select m\.id from movies m where m\.number_norm like upper\(replace\(\?, '-', ''\)\) \|\| '%' order by m\.number asc nulls last limit \d+\) union distinct \(select m\.id from movies m where .*\) union distinct \(select m\.id from movies m join movie_actors ma on ma\.movie_id = m\.id join actors a on a\.id = ma\.actor_id where a\.name ilike \? or a\.aliases ilike \? or a\.other_name ilike \? limit \d+\)\) u( order by id.*)?( limit \d+)?"#, "derived", "T06: 三路 UNION（番号前缀/标题 ILIKE/女优 ILIKE）"),
             reg("jdb.search.byids", #"select .* from movies m where m\.id in \(.+\) order by .* limit \? offset \?"#, "pk", "PK IN (≤1600) + 小集合排序"),
             // jdb 搜索/浏览 异步计数
-            reg("jdb.count.number", #"select count\(\*\) from movies m where m\.number like \?"#, "count", "idx_movies_number 范围计数"),
-            reg("jdb.count.fts", #"select count\(\*\) from movies m where match\(m\.title, m\.origin_title\) against \(.*"#, "count", "FTS 计数 (R8 新 FTS 列)"),
+            reg("jdb.count.number", #"select count\(\*\) from movies m where m\.number_norm like upper\(replace\(\?, '-', ''\)\) \|\| '%'"#, "count", "T06: 编号前缀计数（number_norm）"),
+            reg("jdb.count.fts", #"select count\(\*\) from movies m where (m\.title ilike \? or m\.origin_title ilike \?)( and \(m\.title ilike \? or m\.origin_title ilike \?\))*"#, "count", "T06: PG 标题多词 AND ILIKE 计数"),
             reg("jdb.count.actor", #"select count\(\*\) from movies m where m\.id in \(select movie_id from movie_actors where actor_id in \(.+\)\)"#, "count", "idx_actor 计数"),
             reg("jdb.count.tag", #"select count\(\*\) from movies m where m\.id in \(select movie_id from movie_tags where tag_id = \?\)"#, "count", "idx_tag 计数"),
             reg("jdb.count.union", #"select count\(\*\) from \(.*union distinct.*\) u"#, "count", "UNION 归并计数"),
@@ -204,7 +204,7 @@ public enum SqlPolicy {
             // ★ R8: 新库 sht magnets 无 name/size 列 (hash,tid,first_seen,link)
             reg("sht.detail.magnets", #"select hash, first_seen, link from (sht_)?magnets where tid = \?"#, "idx", "magnets PK(tid) (R8 无 name/size)"),
             reg("sht.detail.ed2k", #"select url, name, size, first_seen from (sht_)?thread_ed2k where tid = \?"#, "idx", "ed2k PK(tid,url) 前缀"),
-            reg("sht.detail.images", #"select url from (sht_)?thread_images where tid = \?"#, "idx", "PK(tid,url) 前缀"),
+            reg("sht.detail.images", #"select url from (sht_)?thread_images where tid = \? order by ordinal asc nulls last limit \d+"#, "idx", "T06: images 按 ordinal 排序 LIMIT 200"),
             reg("sht.detail.videos", #"select url from (sht_)?thread_videos where tid = \?"#, "idx", "videos PK(tid,url) 前缀"),
             reg("sht.covers", #"select tid, min\(url\) url from (sht_)?thread_images where tid in \(.+\) group by tid"#, "idx", "PK(tid,url) 前缀 IN"),
             // sht 语义
@@ -239,7 +239,7 @@ public enum SqlPolicy {
             reg("img.selftest.article", #"select content_html from articles order by released_at desc limit \d+"#, "probe", "资讯正文图取样 (小表 5 条)"),
             reg("img.selftest.avatar", #"select id, avatar_url from actors order by videos_count desc limit \d+"#, "probe", "女优头像自检取样 (videos_count 序 30 条)"),
             // P5 精确搜索 / 女优性别 / 番号直达
-            reg("jdb.search.exact.number", #"select .* from movies m where m\.number = \? or m\.number like \? order by m\.release_date desc(, m\.id desc)? limit \? offset \?"#, "idx", "番号精确/前缀 (idx_movies_number)"),
+            reg("jdb.search.exact.number", #"select .* from movies m where \(m\.number_norm = upper\(replace\(\?, '-', ''\)\) or m\.number_norm like upper\(replace\(\?, '-', ''\)\) \|\| '%'\) order by m\.release_date desc nulls last(, m\.id desc nulls last)? limit \? offset \?"#, "idx", "T06: number_norm 精确/前缀"),
             reg("jdb.actors.ids", #"select id, name(, gender)? from actors where id in \(.+\)"#, "pk", "PK IN 批量取女优 (性别)"),
             reg("jdb.actors.exact", #"select id from actors where name = \? limit \d+"#, "pk", "女优名精确匹配 (≤50 人)"),
             reg("jdb.movie.bynumber", #"select id, number(, title)? from movies where number = \? limit 1"#, "idx", "idx_movies_number 精确 (资讯正文番号直达)"),

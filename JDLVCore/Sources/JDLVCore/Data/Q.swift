@@ -457,8 +457,8 @@ public enum Q {
         if !f.letter.isEmpty && have.contains("number_letter") {
             // ★ S2：字头=番号前缀（idx_movies_number），不触碰无索引的 number_letter；
             // 前缀 LIKE 禁前导通配
-            clauses.append("m.number LIKE ?")
-            params.append(.string(f.letter.lowercased() + "%"))
+            clauses.append("m.number_norm LIKE upper(replace(?, '-', '')) || '%'")
+            params.append(.string(PgLike.prefix(f.letter)))
         }
         if !f.seriesId.isEmpty && have.contains("series_id") {
             // 无索引列；是否包派生窗口由 browseRemote 的 lookup_scope 决定
@@ -926,12 +926,12 @@ public enum Q {
                 clauses.append("(merged_into IS NULL OR merged_into = '')")
             }
             if !q.isEmpty {
-                let p = "\(q.lowercased())%"
+                let p = PgLike.prefix(q)
                 if ["name", "aliases", "other_name"].allSatisfy({ eff.contains($0) }) {
-                    clauses.append("(name LIKE ? OR aliases LIKE ? OR other_name LIKE ?)")
+                    clauses.append("(name ILIKE ? OR aliases ILIKE ? OR other_name ILIKE ?)")
                     params.append(contentsOf: [.string(p), .string(p), .string(p)])
                 } else {
-                    clauses.append("name LIKE ?")
+                    clauses.append("name ILIKE ?")
                     params.append(.string(p))
                 }
             }
@@ -1040,12 +1040,12 @@ public enum Q {
                 clauses.append("(merged_into IS NULL OR merged_into = '')")
             }
             if !q.isEmpty {
-                let p = "\(q.lowercased())%"
+                let p = PgLike.prefix(q)
                 if ["name", "aliases", "other_name"].allSatisfy({ eff.contains($0) }) {
-                    clauses.append("(name LIKE ? OR aliases LIKE ? OR other_name LIKE ?)")
+                    clauses.append("(name ILIKE ? OR aliases ILIKE ? OR other_name ILIKE ?)")
                     params.append(contentsOf: [.string(p), .string(p), .string(p)])
                 } else {
-                    clauses.append("name LIKE ?")
+                    clauses.append("name ILIKE ?")
                     params.append(.string(p))
                 }
             }
@@ -1340,8 +1340,9 @@ public enum Q {
         t["magnets"] = mags
         t["ed2k"] = try await Db.query(
             "sht", "SELECT url, name, size, first_seen FROM \(te) WHERE tid = ?", tidParam)
+        // T06：按 ordinal 排序并限 200 张（单帖图集上限，避免异常帖拖垮详情页）
         t["images"] = try await Db.query(
-            "sht", "SELECT url FROM \(ti) WHERE tid = ?", tidParam)
+            "sht", "SELECT url FROM \(ti) WHERE tid = ? ORDER BY ordinal ASC NULLS LAST LIMIT 200", tidParam)
             .compactMap { rowToString($0, "url") }
         t["videos"] = try await Db.query(
             "sht", "SELECT url FROM \(tv) WHERE tid = ?", tidParam)
@@ -1411,9 +1412,13 @@ public enum Q {
         }
         // ★ S2: 标题词走 MATCH (≥2 字); 单字无法 FTS, 忽略 (不做 10s 级全表 LIKE)
         // ★ R8: 新库 FTS 索引 ft_threads_search = (title, \"type\", board_name)；单列 MATCH 报 1191
+        // T06：导出关键词 PG LIKE（多词 AND，三列 ILIKE 包含；输入经 PgLike 转义，不写 ESCAPE）
         for w in ShtSearch.words(q: q) where w.count >= 2 {
-            ws.append("MATCH(t.title, t.\"type\", t.board_name) AGAINST (? IN NATURAL LANGUAGE MODE)")
-            params.append(.string(w))
+            let pat = PgLike.contains(w)
+            ws.append("(t.title ILIKE ? OR t.\"type\" ILIKE ? OR t.board_name ILIKE ?)")
+            params.append(.string(pat))
+            params.append(.string(pat))
+            params.append(.string(pat))
         }
         if !dFrom.isEmpty {
             ws.append("t.post_date >= ?")
@@ -1522,9 +1527,10 @@ public enum Q {
         }
         let kw = q.trimmingCharacters(in: .whitespacesAndNewlines)
         if !kw.isEmpty {
-            ws.append("(title LIKE ? OR content_text LIKE ?)")
-            args.append(.string("%\(kw)%"))
-            args.append(.string("%\(kw)%"))
+            let pat = PgLike.contains(kw)
+            ws.append("(title ILIKE ? OR content_text ILIKE ?)")
+            args.append(.string(pat))
+            args.append(.string(pat))
         }
         let w = ws.isEmpty ? "" : " WHERE " + ws.joined(separator: " AND ")
         // COUNT 同步

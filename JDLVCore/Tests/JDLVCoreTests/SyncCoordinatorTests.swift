@@ -1683,11 +1683,11 @@ final class SyncCoordinatorTests: XCTestCase {
             WarmDbSource.moviesNullTailSql(cols),
             "SELECT \(cols) FROM movies m WHERE (m.release_date IS NULL OR m.release_date = '') AND m.id < ? ORDER BY m.id DESC LIMIT ?")
         XCTAssertEqual(
-            WarmDbSource.threadsFirstSql(table: "sht_threads", cols: "tid, title"),
-            "SELECT tid, title FROM sht_threads ORDER BY tid DESC LIMIT ?")
+            WarmDbSource.threadsFirstSql(table: "threads", cols: "tid, title"),
+            "SELECT tid, title FROM threads ORDER BY tid DESC LIMIT ?")
         XCTAssertEqual(
-            WarmDbSource.threadsKeysetSql(table: "sht_threads", cols: "tid, title"),
-            "SELECT tid, title FROM sht_threads WHERE tid < ? ORDER BY tid DESC LIMIT ?")
+            WarmDbSource.threadsKeysetSql(table: "threads", cols: "tid, title"),
+            "SELECT tid, title FROM threads WHERE tid < ? ORDER BY tid DESC LIMIT ?")
         XCTAssertEqual(
             WarmDbSource.actorsHeadSql("id, name"),
             "SELECT id, name FROM actors ORDER BY id DESC LIMIT ?")

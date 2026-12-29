@@ -422,7 +422,7 @@ final class MySQLIntegrationTests: XCTestCase {
         let tables = await Db.tables("sht")
         XCTAssertTrue(tables.contains("movies"))
         let t = await Db.tableOf("sht", "threads")
-        XCTAssertEqual(t, "threads")   // fixture 无 sht_threads → 裸名回落
+        XCTAssertEqual(t, "threads")   // fixture 无 threads → 裸名回落
         let cols = await Db.cols("sht", "movies")
         XCTAssertTrue(cols.contains("title"))
         XCTAssertTrue(cols.contains("release_date"))

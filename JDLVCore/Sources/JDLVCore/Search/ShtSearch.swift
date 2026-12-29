@@ -160,15 +160,21 @@ public enum ShtSearch {
                 // 单字: FTS 切不出 ngram → 最近 5000 帖派生表内 LIKE
                 derived = true
                 derivedNote = "已限定最近 \(KEYWORD_DERIVED) 帖内匹配"
-                whereClause.append("(t.title LIKE ? OR t.\"type\" LIKE ?)")
-                params.append(.string("%\(ws[0])%"))
-                params.append(.string("%\(ws[0])%"))
+                let pat = PgLike.contains(ws[0])
+                whereClause.append("(t.title ILIKE ? OR t.\"type\" ILIKE ? OR t.board_name ILIKE ?)")
+                params.append(.string(pat))
+                params.append(.string(pat))
+                params.append(.string(pat))
             } else {
                 // ★ R8: 新库 FTS 索引 ft_threads_search = (title, \"type\", board_name)；
                 //   单列 MATCH(t.title) 报 1191，必须整列清单匹配
+                // T06：PG 默认路径——多词 AND，每词在 title/type/board_name 三列 ILIKE 包含（参数经 PgLike 转义）
                 for w in ws {
-                    whereClause.append("MATCH(t.title, t.\"type\", t.board_name) AGAINST (? IN NATURAL LANGUAGE MODE)")
-                    params.append(.string(w))
+                    let pat = PgLike.contains(w)
+                    whereClause.append("(t.title ILIKE ? OR t.\"type\" ILIKE ? OR t.board_name ILIKE ?)")
+                    params.append(.string(pat))
+                    params.append(.string(pat))
+                    params.append(.string(pat))
                 }
             }
         } else if !qs.isEmpty {
@@ -331,15 +337,21 @@ public enum ShtSearch {
             if !qs.isEmpty && !isTid(q: qs) {
                 let ws = words(q: qs)
                 if ws.count == 1 && ws[0].count == 1 {
-                    whereClause.append("(title LIKE ? OR \"type\" LIKE ?)")
-                    params.append(.string("%\(ws[0])%"))
-                    params.append(.string("%\(ws[0])%"))
+                    let pat = PgLike.contains(ws[0])
+                    whereClause.append("(title ILIKE ? OR \"type\" ILIKE ? OR board_name ILIKE ?)")
+                    params.append(.string(pat))
+                    params.append(.string(pat))
+                    params.append(.string(pat))
                 } else {
                     // ★ R8: 与 list() 同口径换复合 FTS 列（count 的 WHERE 无 t. 前缀风格，
                     //   独立构造 —— R8 CI 实证此处漏改会让计数 catch 兜 -1）
+                    // T06：与 list 同口径——多词 AND、三列 ILIKE 包含（无 MATCH...AGAINST）
                     for w in ws {
-                        whereClause.append("MATCH(title, \"type\", board_name) AGAINST (? IN NATURAL LANGUAGE MODE)")
-                        params.append(.string(w))
+                        let pat = PgLike.contains(w)
+                        whereClause.append("(title ILIKE ? OR \"type\" ILIKE ? OR board_name ILIKE ?)")
+                        params.append(.string(pat))
+                        params.append(.string(pat))
+                        params.append(.string(pat))
                     }
                 }
             } else if !qs.isEmpty {

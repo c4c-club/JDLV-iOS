@@ -19,27 +19,27 @@ final class ShtFilterSqlTests: XCTestCase {
     }
 
     func testListPageSqlWithCoalescePassesPolicy() {
-        let sql = "SELECT tid, title, post_date FROM sht_threads t WHERE \(mainFilter) " +
+        let sql = "SELECT tid, title, post_date FROM threads t WHERE \(mainFilter) " +
             "ORDER BY t.post_date DESC, t.tid DESC LIMIT ? OFFSET ?"
         XCTAssertNil(check("sht.list.page", sql),
                      "COALESCE 主版过滤必须通过 sht.list.page 准入")
     }
 
     func testListDerivedSqlWithCoalescePassesPolicy() {
-        let sql = "SELECT tid, title FROM (SELECT tid FROM sht_threads ORDER BY tid DESC LIMIT 20000) k " +
-            "JOIN sht_threads t ON t.tid = k.tid WHERE \(mainFilter) " +
+        let sql = "SELECT tid, title FROM (SELECT tid FROM threads ORDER BY tid DESC LIMIT 20000) k " +
+            "JOIN threads t ON t.tid = k.tid WHERE \(mainFilter) " +
             "ORDER BY t.post_date DESC, t.tid DESC LIMIT ? OFFSET ?"
         XCTAssertNil(check("sht.list.derived", sql))
     }
 
     func testCountSqlWithCoalescePassesPolicy() {
-        let sql = "SELECT COUNT(*) FROM sht_threads t WHERE \(mainFilter)"
+        let sql = "SELECT COUNT(*) FROM threads t WHERE \(mainFilter)"
         XCTAssertNil(check("sht.count.page", sql))
     }
 
     func testCategoriesSubsSqlWithCoalescePassesPolicy() {
         let sql = "SELECT COALESCE(NULLIF(TRIM(board), ''), cat_name) main, board_name name, " +
-            "COUNT(*) c FROM (SELECT board, board_name, cat_name FROM sht_threads " +
+            "COUNT(*) c FROM (SELECT board, board_name, cat_name FROM threads " +
             "ORDER BY tid DESC LIMIT 80000) k WHERE board_name IS NOT NULL " +
             "GROUP BY main, board_name"
         XCTAssertNil(check("sht.cat.subs", sql),
@@ -47,14 +47,14 @@ final class ShtFilterSqlTests: XCTestCase {
     }
 
     func testExportSqlWithCoalescePassesPolicy() {
-        let sql = "SELECT t.tid, t.title, t.post_date, t.board_name FROM sht_threads t " +
+        let sql = "SELECT t.tid, t.title, t.post_date, t.board_name FROM threads t " +
             "WHERE \(mainFilter) ORDER BY t.post_date DESC LIMIT ? OFFSET ?"
         XCTAssertNil(check("sht.export.page", sql))
     }
 
     func testOldOrFilterStillPassesPolicy() {
         // 旧 OR 形态也要仍被 where .* 吞掉（回滚安全）
-        let sql = "SELECT tid, title FROM sht_threads t WHERE (t.board = 'tc' OR " +
+        let sql = "SELECT tid, title FROM threads t WHERE (t.board = 'tc' OR " +
             "(t.board IS NULL AND t.cat_name = 'tc')) ORDER BY t.post_date DESC, t.tid DESC LIMIT ? OFFSET ?"
         XCTAssertNil(check("sht.list.page", sql))
     }

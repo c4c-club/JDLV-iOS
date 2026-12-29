@@ -150,18 +150,37 @@ public enum JdbSearch {
         return Array(parts.prefix(8))
     }
 
-    /// BOOLEAN MODE 字符串: 每词加 + 前缀 (AND 语义)。
-    /// ★ S12-P1 (docs/70 F1 实测): **去掉结尾 `*`** —— ngram(2) 索引上 `+SSIS*`
-    /// 前缀通配要枚举海量 term, 实测 3973ms; 去掉 `*` 的短语查询 ≈ 数百 ms
-    /// (P6 真机复核, 结论见 stage-S12.md)。
-    /// 防御（提取文档 §1.4 移植注意）: 全符号词剔除（Android 原样会产出孤立 "+"）,
-    /// 全部被剔则 b 为空串（MATCH AGAINST('') = 0 命中 → 走回退链）。
-    private static func booleanQuery(_ ws: [String]) -> String {
+    /// T06：把用户关键词拆为安全词项（只保留字母/ASCII 数字，去掉 MySQL Boolean 的 + - OR 等符号）。
+    /// 远程 PG 不使用 MySQL MATCH...BOOLEAN MODE；title/all 默认按 AND 连接各词，每词在 title/origin_title 多列 ILIKE 包含。
+    /// ShtSearch.words 已有相同过滤但保留了单字；这里保留多词顺序，最多 8 词。
+    private static func safeTerms(_ ws: [String]) -> [String] {
         ws.compactMap { w -> String? in
             let core = w.filter { $0.isLetter || ($0.isASCII && $0.isNumber) }
-            return core.isEmpty ? nil : "+" + core
+            return core.isEmpty ? nil : core
         }
-        .joined(separator: " ")
+    }
+
+    /// T06：title/origin_title 多词 AND ILIKE 子句（统一使用 PgLike.contains 转义 %/_/\，SQL 内不写 ESCAPE）。
+    /// 空词列表 → "1=0"（0 命中）。
+    static func pgTitleClause(_ terms: [String], prefix: String = "m.") -> (String, [SQLValue?]) {
+        let safe = safeTerms(terms)
+        if safe.isEmpty { return ("1=0", []) }
+        var parts: [String] = []
+        var params: [SQLValue?] = []
+        for w in safe {
+            parts.append("(\(prefix)title ILIKE ? OR \(prefix)origin_title ILIKE ?)")
+            let pat = PgLike.contains(w)
+            params.append(.string(pat))
+            params.append(.string(pat))
+        }
+        return (parts.joined(separator: " AND "), params)
+    }
+
+    /// T06：女优三列前缀 ILIKE 条件及参数（供 search/count 共用）。
+    private static func pgActorPrefixClause(_ q: String) -> (String, [SQLValue?]) {
+        let p = PgLike.prefix(q)
+        return ("name ILIKE ? OR aliases ILIKE ? OR other_name ILIKE ?",
+                [.string(p), .string(p), .string(p)])
     }
 
     // MARK: - 本地索引检索（★ S12-P1: 主路径; IdxDb 键表+标题原文）
@@ -320,24 +339,15 @@ public enum JdbSearch {
         let lower = query.lowercased()
         let exact = mode == "exact"
         switch scope {
-        case "number":
+        case "number", "letter":
+            // T06：字头/番号统一走生成列 number_norm（PG 大写去连字符）；ILIKE/前缀参数经 PgLike 转义（不写 ESCAPE）
             if exact && looksLikeNumber(q: query) {
                 return try await exactNumber(cols, query, page, per, offset)
             }
-            let p = lower + "%"
+            let p = PgLike.prefix(lower)
             let rows = try await Db.query(
                 "jdb",
-                "SELECT \(cols) FROM movies m WHERE m.number LIKE ? " +
-                    "ORDER BY m.number ASC NULLS LAST, m.id ASC NULLS LAST LIMIT ? OFFSET ?",
-                [.string(p), .int(Int64(per)), .int(Int64(offset))])
-            return Page(items: rows, page: page, approx: true)
-
-        case "letter":
-            // 字头 = 番号前缀 (同一索引)
-            let p = lower + "%"
-            let rows = try await Db.query(
-                "jdb",
-                "SELECT \(cols) FROM movies m WHERE m.number LIKE ? " +
+                "SELECT \(cols) FROM movies m WHERE m.number_norm LIKE upper(replace(?, '-', '')) || '%' " +
                     "ORDER BY m.number ASC NULLS LAST, m.id ASC NULLS LAST LIMIT ? OFFSET ?",
                 [.string(p), .int(Int64(per)), .int(Int64(offset))])
             return Page(items: rows, page: page, approx: true)
@@ -383,14 +393,14 @@ public enum JdbSearch {
     private static func exactNumber(
         _ cols: String, _ q: String, _ page: Int, _ per: Int, _ offset: Int
     ) async throws -> Page {
-        let norm = normalizeNumber(q: q)
-        let head = String(norm.prefix(while: { !($0.isASCII && $0.isNumber) }))
-        let prefix = (head.isEmpty ? norm : head) + "%"
+        // T06：number_norm（生成列，大写去连字符）精确/前缀；LIKE 输入先经 PgLike.escape 再 upper/replace。
+        let raw = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        let esc = PgLike.escape(raw)
         let rows = try await Db.query(
             "jdb",
-            "SELECT \(cols) FROM movies m WHERE m.number = ? OR m.number LIKE ? " +
+            "SELECT \(cols) FROM movies m WHERE (m.number_norm = upper(replace(?, '-', '')) OR m.number_norm LIKE upper(replace(?, '-', '')) || '%') " +
                 "ORDER BY m.release_date DESC NULLS LAST, m.id DESC NULLS LAST LIMIT ? OFFSET ?",
-            [.string(norm), .string(prefix), .int(Int64(per)), .int(Int64(offset))])
+            [.string(raw), .string(esc), .int(Int64(per)), .int(Int64(offset))])
         return Page(items: rows, page: page, approx: true, derived: "精确匹配 · 番号/前缀")
     }
 
@@ -398,14 +408,14 @@ public enum JdbSearch {
     private static func exactTitle(
         _ cols: String, _ q: String, _ page: Int, _ per: Int, _ offset: Int
     ) async throws -> Page {
+        // T06：默认路径 PG ILIKE（不用 MySQL FTS）；用户输入转义通配符
         let rows = try await Db.query(
             "jdb",
-            "SELECT \(cols) FROM (SELECT id FROM movies ORDER BY release_date DESC NULLS LAST, id DESC NULLS LAST LIMIT \(DERIVED_LIMIT)) k " +
-                "JOIN movies m ON m.id = k.id WHERE m.title LIKE ? " +
+            "SELECT \(cols) FROM movies m WHERE m.title ILIKE ? " +
                 "ORDER BY m.release_date DESC NULLS LAST, m.id DESC NULLS LAST LIMIT ? OFFSET ?",
-            [.string("%\(q)%"), .int(Int64(per)), .int(Int64(offset))])
+            [.string(PgLike.contains(q)), .int(Int64(per)), .int(Int64(offset))])
         return Page(items: rows, page: page, approx: true,
-                    derived: "精确匹配 · 已限定最近 \(DERIVED_LIMIT) 部内")
+                    derived: "精确匹配 · 标题包含")
     }
 
     /// ★ 精确 + 女优: `name = ?` 精确 (≤50 人) → idx_actor 回表
@@ -452,8 +462,8 @@ public enum JdbSearch {
         _ cols: String, _ q: String, _ page: Int, _ per: Int, _ offset: Int,
         _ exact: Bool
     ) async throws -> Page {
-        let cond = exact ? "m.series_name = ?" : "m.series_name LIKE ?"
-        let param = exact ? q : "%\(q)%"
+        let cond = exact ? "m.series_name = ?" : "m.series_name ILIKE ?"
+        let param = exact ? q : PgLike.contains(q)
         let rows = try await Db.query(
             "jdb",
             "SELECT \(cols) FROM (SELECT id FROM movies ORDER BY release_date DESC NULLS LAST, id DESC NULLS LAST LIMIT \(DERIVED_LIMIT)) k " +
@@ -466,57 +476,18 @@ public enum JdbSearch {
 
     // MARK: - FTS 主路 + 派生兜底（§1.12 逐字）
 
-    /// 标题搜索: FTS (多词 AND, ★ S12-P1 去 `*` + 3s 超时); 命中 0 且本地索引未就绪
-    /// → 派生表 LIKE 兜底 (已就绪时不退 5000 窗口 —— 本地索引覆盖更全且已查过)
+    /// T06：标题搜索改 PG 默认路径 —— 多词 AND，每词在 m.title / m.origin_title 上 ILIKE 包含。
+    /// 不再使用 MySQL MATCH...BOOLEAN MODE / FTS 超时竞速；保留原 Page 结构，derived 说明 PG LIKE 路径。
     private static func titleSearch(
         _ cols: String, _ ws: [String], _ page: Int, _ per: Int, _ offset: Int
     ) async throws -> Page {
-        if !ws.isEmpty {
-            let b = booleanQuery(ws)
-            let rows = try await ftsQueryOrNull(
-                // ★ R8: 新库 FTS 索引 ft_movies_title = (title, origin_title)；旧 (title, number) 已删
-                "SELECT \(cols) FROM movies m WHERE MATCH(m.title, m.origin_title) " +
-                    "AGAINST (? IN BOOLEAN MODE) " +
-                    "ORDER BY m.release_date DESC NULLS LAST, m.id DESC NULLS LAST LIMIT ? OFFSET ?",
-                [.string(b), .int(Int64(per)), .int(Int64(offset))])
-            if rows == nil {
-                perfSink?("db.fts", "TIMEOUT \(FTS_TIMEOUT_MS)ms b=\(b)")
-                return localReady()
-                    ? Page(items: [], page: page, approx: true, derived: FTS_TIMEOUT_NOTE)
-                    : try await likeDerived(cols, ws, page, per, offset)
-            }
-            if let rows, !rows.isEmpty {
-                return Page(items: rows, page: page, approx: true)
-            }
-        }
-        return localReady()
-            ? Page(items: [], page: page, approx: true, derived: "本地无结果")
-            : try await likeDerived(cols, ws, page, per, offset)
-    }
-
-    /// 兜底: 最近 5000 部派生表内标题 LIKE。
-    /// ★ S12-P1: **只在"本地索引未就绪 且 FTS 0 命中/超时"时使用** (本地索引覆盖
-    /// 更全, 已就绪时不再退 5000 窗口); derived 明确标注窗口与原因。
-    private static func likeDerived(
-        _ cols: String, _ ws: [String], _ page: Int, _ per: Int, _ offset: Int
-    ) async throws -> Page {
-        let likes = ws.isEmpty ? [""] : ws
-        let clauses = likes
-            .map { _ in "(m.title LIKE ? OR m.origin_title LIKE ?)" }
-            .joined(separator: " OR ")
-        var params: [SQLValue?] = [SQLValue?]()
-        for w in likes {
-            params.append(.string("%\(w)%"))
-            params.append(.string("%\(w)%"))
-        }
+        let (clause, params) = pgTitleClause(ws)
         let rows = try await Db.query(
             "jdb",
-            "SELECT \(cols) FROM (SELECT id FROM movies ORDER BY release_date DESC NULLS LAST, id DESC NULLS LAST LIMIT \(DERIVED_LIMIT)) k " +
-                "JOIN movies m ON m.id = k.id WHERE \(clauses) " +
+            "SELECT \(cols) FROM movies m WHERE \(clause) " +
                 "ORDER BY m.release_date DESC NULLS LAST, m.id DESC NULLS LAST LIMIT ? OFFSET ?",
             params + [.int(Int64(per)), .int(Int64(offset))])
-        return Page(items: rows, page: page, approx: true,
-                    derived: "已限定最近 \(DERIVED_LIMIT) 部（本地索引未就绪）")
+        return Page(items: rows, page: page, approx: true)
     }
 
     // MARK: - 女优（§1.13 逐字）
@@ -525,12 +496,12 @@ public enum JdbSearch {
     private static func actorSearch(
         _ cols: String, _ q: String, _ page: Int, _ per: Int, _ offset: Int
     ) async throws -> Page {
-        let p = "\(q.lowercased())%"
+        let (actorWhere, actorParams) = pgActorPrefixClause(q)
         let rows0 = try await Db.query(
             "jdb",
-            "SELECT id FROM actors WHERE name LIKE ? OR aliases LIKE ? OR other_name LIKE ? " +
+            "SELECT id FROM actors WHERE \(actorWhere) " +
                 "LIMIT \(ACTOR_IDS_LIMIT)",
-            [.string(p), .string(p), .string(p)])
+            actorParams)
         let ids = rows0.compactMap { r -> String? in
             r.isNull("id") ? nil : r.s("id")
         }
@@ -549,42 +520,47 @@ public enum JdbSearch {
 
     // MARK: - 综合（§1.14 三路 UNION 逐字）
 
-    /// 三路 UNION 文本（search.allSearch 与 count 的 else 分支共用同一构造, 避免漂移）
-    /// ★ R8: FTS 路 MATCH 列换新索引 ft_movies_title = (title, origin_title)
-    private static func unionAll() -> String {
-        "(SELECT m.id FROM movies m WHERE m.number LIKE ? ORDER BY m.number ASC NULLS LAST LIMIT 400) " +
+    /// T06：综合搜索三路 UNION（PG）：番号前缀（number_norm）、标题多词 AND ILIKE、女优名前缀 ILIKE。
+    /// 每路 ≤400，外层去重排序按 id（≤1600）。返回 (SQL, 参数)；参数仅由参数化词项和转义后的前缀组成。
+    static func unionAll(q: String) -> (String, [SQLValue?]) {
+        let numberPat = PgLike.prefix(q.lowercased())
+        let terms = safeTerms(words(q: q))
+        var titleParts: [String] = []
+        var titleParams: [SQLValue?] = []
+        for w in terms {
+            titleParts.append("(m.title ILIKE ? OR m.origin_title ILIKE ?)")
+            let pat = PgLike.contains(w)
+            titleParams.append(.string(pat))
+            titleParams.append(.string(pat))
+        }
+        let titleWhere = titleParts.isEmpty ? "1=0" : titleParts.joined(separator: " AND ")
+        let actorPat = PgLike.prefix(q)
+        let sql = "(SELECT m.id FROM movies m WHERE m.number_norm LIKE upper(replace(?, '-', '')) || '%' ORDER BY m.number ASC NULLS LAST LIMIT 400) " +
             "UNION DISTINCT " +
-            "(SELECT m.id FROM movies m WHERE MATCH(m.title, m.origin_title) AGAINST (? IN BOOLEAN MODE) " +
+            "(SELECT m.id FROM movies m WHERE \(titleWhere) " +
             "ORDER BY m.release_date DESC NULLS LAST, m.id DESC NULLS LAST LIMIT 400) " +
             "UNION DISTINCT " +
             "(SELECT m.id FROM movies m JOIN movie_actors ma ON ma.movie_id = m.id " +
-            "JOIN actors a ON a.id = ma.actor_id WHERE a.name LIKE ? LIMIT 400)"
+            "JOIN actors a ON a.id = ma.actor_id WHERE a.name ILIKE ? OR a.aliases ILIKE ? OR a.other_name ILIKE ? LIMIT 400)"
+        let params: [SQLValue?] = [.string(numberPat)]
+            + titleParams
+            + [.string(actorPat), .string(actorPat), .string(actorPat)]
+        return (sql, params)
     }
 
     /// 综合: 三路 UNION DISTINCT 归并 (每路 ≤400), SQL 层去重 + 统一按时间排序。
-    /// ★ S12-P1: UNION 含 FTS 路 → 整体 3s 超时; 0 命中且本地未就绪才退派生窗口
     private static func allSearch(
         _ cols: String, _ q: String, _ page: Int, _ per: Int, _ offset: Int
     ) async throws -> Page {
-        let p = "\(q.lowercased())%"
-        let b = booleanQuery(words(q: q))
-        let union = unionAll()
-        let ids = try await ftsQueryOrNull(
+        let (union, unionParams) = unionAll(q: q)
+        let ids = try await Db.query(
+            "jdb",
             "SELECT id FROM (\(union)) u ORDER BY id ASC NULLS LAST LIMIT 1600",
-            [.string(p), .string(b), .string(p)])
-        if ids == nil {
-            perfSink?("db.fts", "TIMEOUT(all) \(FTS_TIMEOUT_MS)ms b=\(b)")
-            return Page(items: [], page: page, approx: true, derived: FTS_TIMEOUT_NOTE)
+            unionParams)
+        if ids.isEmpty {
+            return Page(items: [], page: page, approx: true, derived: "无结果")
         }
-        if ids!.isEmpty {
-            // 全路 0 命中 → 本地未就绪时派生表 LIKE 兜底 (已就绪: 本地已查过且更全)
-            if localReady() {
-                return Page(items: [], page: page, approx: true, derived: "本地无结果")
-            }
-            return try await likeDerived(cols, words(q: q), page, per, offset)
-        }
-        // ids 已去重; 取列 + 排序分页
-        let idList = ids!.map { $0.s("id") }
+        let idList = ids.map { $0.s("id") }
         return try await pagedByIds(cols, idList, page, per, offset, nil)
     }
 
@@ -616,29 +592,22 @@ public enum JdbSearch {
             case "number", "letter":
                 return try await Db.scalar(
                     "jdb",
-                    "SELECT COUNT(*) FROM movies m WHERE m.number LIKE ?",
-                    [.string(lower + "%")])
+                    "SELECT COUNT(*) FROM movies m WHERE m.number_norm LIKE upper(replace(?, '-', '')) || '%'",
+                    [.string(PgLike.prefix(lower))])
 
             case "title":
-                let ws = words(q: query)
-                if !ws.isEmpty {
-                    let n = try await Db.scalar(
-                        "jdb",
-                        // ★ R8: 新 FTS 列 (title, origin_title)
-                        "SELECT COUNT(*) FROM movies m WHERE " +
-                            "MATCH(m.title, m.origin_title) AGAINST (? IN BOOLEAN MODE)",
-                        [.string(booleanQuery(ws))])
-                    if n > 0 { return n }
-                }
-                return await likeDerivedCount(ws.isEmpty ? [""] : ws)
+                let (clause, params) = pgTitleClause(words(q: query))
+                return try await Db.scalar(
+                    "jdb",
+                    "SELECT COUNT(*) FROM movies m WHERE \(clause)",
+                    params)
 
             case "actor":
-                let p = lower + "%"
+                let (actorWhere, params) = pgActorPrefixClause(query)
                 let rows0 = try await Db.query(
                     "jdb",
-                    "SELECT id FROM actors WHERE name LIKE ? OR aliases LIKE ? OR other_name LIKE ? " +
-                        "LIMIT \(ACTOR_IDS_LIMIT)",
-                    [.string(p), .string(p), .string(p)])
+                    "SELECT id FROM actors WHERE \(actorWhere) LIMIT \(ACTOR_IDS_LIMIT)",
+                    params)
                 let ids = rows0.compactMap { r -> String? in
                     r.isNull("id") ? nil : r.s("id")
                 }
@@ -659,39 +628,14 @@ public enum JdbSearch {
                     [.string(tid)])
 
             default:
-                let p = lower + "%"
-                let b = booleanQuery(words(q: query))
-                let union = unionAll()
-                let n = try await Db.scalar(
+                let (union, params) = unionAll(q: query)
+                return try await Db.scalar(
                     "jdb",
                     "SELECT COUNT(*) FROM (\(union)) u",
-                    [.string(p), .string(b), .string(p)])
-                if n > 0 { return n }
-                return await likeDerivedCount(words(q: query).isEmpty ? [""] : words(q: query))
+                    params)
             }
         } catch {
             return -1   // 计数失败不阻塞, UI 显示"已加载 N 条"
-        }
-    }
-
-    /// 派生窗口计数（与 likeDerived 同窗同构; 自吞异常 → -1）
-    private static func likeDerivedCount(_ likes: [String]) async -> Int64 {
-        do {
-            let clauses = likes
-                .map { _ in "(m.title LIKE ? OR m.origin_title LIKE ?)" }
-                .joined(separator: " OR ")
-            var params: [SQLValue?] = [SQLValue?]()
-            for w in likes {
-                params.append(.string("%\(w)%"))
-                params.append(.string("%\(w)%"))
-            }
-            return try await Db.scalar(
-                "jdb",
-                "SELECT COUNT(*) FROM (SELECT id FROM movies ORDER BY release_date DESC NULLS LAST, id DESC NULLS LAST LIMIT \(DERIVED_LIMIT)) k " +
-                    "JOIN movies m ON m.id = k.id WHERE \(clauses)",
-                params)
-        } catch {
-            return -1
         }
     }
 

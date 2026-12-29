@@ -74,17 +74,17 @@ final class SqlPolicyFormsTests: XCTestCase {
     /// 注：sht.list.page/export.page 的 where .* 不校验 MATCH 列清单（与 Android 基线一致），
     /// 单列旧形态的防护在 DB 侧（新库报 1191 → ftsQueryOrNull 兜底），准入层不做负例。
     func testR8_shtFtsComposite() {
-        assertOk("SELECT t.tid, t.title, t.post_date, t.board_name FROM sht_threads t " +
+        assertOk("SELECT t.tid, t.title, t.post_date, t.board_name FROM threads t " +
             "WHERE MATCH(t.title, t.`type`, t.board_name) AGAINST (? IN NATURAL LANGUAGE MODE) " +
             "ORDER BY t.post_date DESC LIMIT ? OFFSET ?", which: "sht")
         assertOk("SELECT tid, title, cat_name, board, board_name, type, post_date, " +
-            "last_checked, magnet_count, article_words, paywalled, author FROM sht_threads t " +
+            "last_checked, magnet_count, article_words, paywalled, author FROM threads t " +
             "WHERE MATCH(t.title, t.`type`, t.board_name) AGAINST (? IN NATURAL LANGUAGE MODE) " +
             "ORDER BY t.post_date DESC, t.tid DESC LIMIT ? OFFSET ?", which: "sht")
-        assertOk("SELECT COUNT(*) FROM sht_threads t WHERE MATCH(t.title, t.`type`, t.board_name) " +
+        assertOk("SELECT COUNT(*) FROM threads t WHERE MATCH(t.title, t.`type`, t.board_name) " +
             "AGAINST (? IN NATURAL LANGUAGE MODE)", which: "sht")
         // ShtSearch.count() 独立 WHERE（无 t. 前缀风格，CI 实证过的漏改点）
-        assertOk("SELECT COUNT(*) FROM sht_threads t WHERE (title LIKE ? OR `type` LIKE ?) " +
+        assertOk("SELECT COUNT(*) FROM threads t WHERE (title LIKE ? OR `type` LIKE ?) " +
             "AND MATCH(title, `type`, board_name) AGAINST (? IN NATURAL LANGUAGE MODE)", which: "sht")
     }
 
@@ -146,6 +146,6 @@ final class SqlPolicyFormsTests: XCTestCase {
             "FROM magnets WHERE movie_id = ?", "jdb magnets 仍有 name/size（与 sht 不同）")
         // sht 详情主表/ed2k（name/size 仍在 thread_ed2k）
         assertOk("SELECT url, name, size, first_seen FROM sht_thread_ed2k WHERE tid = ?", which: "sht")
-        assertOk("SELECT * FROM sht_threads WHERE tid = ?", which: "sht")
+        assertOk("SELECT * FROM threads WHERE tid = ?", which: "sht")
     }
 }
