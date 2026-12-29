@@ -28,7 +28,7 @@ struct BrowseSearchCard: View {
         SettingsGroupCard(
             title: SettingsCopy.groupBrowse,
             rememberKey: "browse",
-            summary: SettingsCopy.summaryBrowse(s),
+            summary: SettingsCopy.summaryBrowse(s)
         ) {
             SettingsDropdownRow(label: SettingsCopy.viewModeLabel,
                                 options: [
@@ -195,7 +195,7 @@ struct SemanticModelCard: View {
         SettingsGroupCard(
             title: SettingsCopy.groupSemantic,
             rememberKey: "semantic",
-            summary: SettingsCopy.summarySemantic(installed: installed),
+            summary: SettingsCopy.summarySemantic(installed: installed)
         ) {
             statusLine
 

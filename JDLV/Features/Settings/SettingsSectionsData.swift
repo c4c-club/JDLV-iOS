@@ -44,7 +44,7 @@ struct DataSourceCard: View {
             title: SettingsCopy.groupDb,
             rememberKey: "db",
             defaultExpanded: firstRun || s.user.isEmpty,   // 唯一自动展开例外（§0.3）
-            summary: SettingsCopy.summaryDb(s),
+            summary: SettingsCopy.summaryDb(s)
         ) {
             connFields()
 
@@ -238,7 +238,7 @@ struct ProxyCard: View {
         SettingsGroupCard(
             title: SettingsCopy.groupProxy,
             rememberKey: "proxy",
-            summary: SettingsCopy.summaryProxy(s),
+            summary: SettingsCopy.summaryProxy(s)
         ) {
             SettingsLabeledRow(label: SettingsCopy.proxyHostLabel) {
                 CompactField(text: $proxyHost,

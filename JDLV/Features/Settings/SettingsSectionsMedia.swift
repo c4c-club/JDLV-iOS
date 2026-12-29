@@ -56,7 +56,7 @@ struct JdbImageCard: View {
         SettingsGroupCard(
             title: SettingsCopy.groupJdbImg,
             rememberKey: "jdbimg",
-            summary: SettingsCopy.summaryJdbImg(s, failureRate: ImgBreaker.shared.failureRatePct()),
+            summary: SettingsCopy.summaryJdbImg(s, failureRate: ImgBreaker.shared.failureRatePct())
         ) {
             MirrorField(label: SettingsCopy.jdbImgHostLabel,
                         text: $baseText,
@@ -164,7 +164,7 @@ struct ShtImageCard: View {
         SettingsGroupCard(
             title: SettingsCopy.groupShtImg,
             rememberKey: "shtimg",
-            summary: SettingsCopy.summaryShtImg(live: s, draft: s),
+            summary: SettingsCopy.summaryShtImg(live: s, draft: s)
         ) {
             MirrorField(label: SettingsCopy.shtMirrorLabel,
                         text: $shtMirror,
@@ -260,7 +260,7 @@ struct ThemeCard: View {
         SettingsGroupCard(
             title: SettingsCopy.groupTheme,
             rememberKey: "theme",
-            summary: SettingsCopy.summaryTheme(s),
+            summary: SettingsCopy.summaryTheme(s)
         ) {
             SettingsSegmented(label: SettingsCopy.themeLabel,
                               options: [
@@ -306,7 +306,7 @@ struct LockCard: View {
         SettingsGroupCard(
             title: SettingsCopy.groupLock,
             rememberKey: "lock",
-            summary: SettingsCopy.summaryLock(s),
+            summary: SettingsCopy.summaryLock(s)
         ) {
             SettingsSegmented(label: SettingsCopy.lockTypeLabel,
                               options: [

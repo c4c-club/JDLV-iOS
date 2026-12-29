@@ -19,7 +19,7 @@ import SwiftUI
 struct OfflineBanner: View {
     var offline: Bool
 
-    @Environment(\\.appTheme) private var theme
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         if offline {

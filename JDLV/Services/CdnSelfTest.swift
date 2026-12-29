@@ -29,6 +29,7 @@ struct SelfTestResult {
  *   sht  → thread_images PK 序 20 条挑 http 开头；
  *   ext  → articles 最近正文抽第一个 kindOf 为 external 的 <img src>；
  * SQL 均已登记 SqlPolicy（img.selftest.*）。
+ */
 enum CdnSelfTest {
     /// jdb 类内置兜底样例路径（由当前 base_url 拼装，T10）
     static let FALLBACK_SAMPLE_PATH = "/covers/z4/z49rR4.jpg"
