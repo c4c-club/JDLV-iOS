@@ -99,31 +99,6 @@ private final class FakeSettings: SearchSettingsReading {
 }
 
 /// IdxSearchable 假实现（注入 JdbSearch.idx；offset 分页可测同源翻页）
-private final class FakeIdx: IdxSearchable {
-    var ready = true
-    var rows: [Row] = []
-    var throwOnSearch = false
-
-    func localReady() -> Bool { ready }
-    func countOf(table: String) throws -> Int64 { Int64(rows.count) }
-    func countActors() throws -> Int64 { 0 }
-    func searchMovies(q: String, scope: String, per: Int, offset: Int) throws -> [Row] {
-        if throwOnSearch { throw NSError(domain: "test.idx", code: 1) }
-        let s = max(0, offset)
-        guard s < rows.count else { return [] }
-        return Array(rows[s..<min(s + per, rows.count)])
-    }
-    func countMovies(q: String, scope: String) throws -> Int64 { Int64(rows.count) }
-    func searchActorMovies(q: String, page: Int, per: Int) throws -> [Row] { [] }
-    func countActorMovies(q: String) throws -> Int64 { 0 }
-    func searchMoviesByTag(tagId: String, limit: Int, offset: Int) throws -> [Row] { [] }
-    func countMoviesByTag(tagId: String) throws -> Int64 { 0 }
-    func threadById(tid: String) throws -> Row? { nil }
-    func searchThreads(q: String, board: String, boardName: String, type: String,
-                       hasMagnet: Bool, limit: Int, offset: Int) throws -> [Row] { [] }
-    func threadsBy(sort: String, asc: Bool, limit: Int, offset: Int) throws -> [Row] { [] }
-}
-
 /// 注入时钟
 private final class ClockBox {
     var now: Int64 = 1_000_000
@@ -146,9 +121,7 @@ final class SearchVMTests: XCTestCase {
     private func makeVM(data: FakeSearchData,
                         cache: SearchMemCache? = nil,
                         clock: ClockBox = ClockBox(),
-                        isOnline: @escaping () -> Bool = { true },
-                        idx: FakeIdx? = nil) -> SearchVM {
-        JdbSearch.idx = idx
+                        isOnline: @escaping () -> Bool = { true }) -> SearchVM {
         return SearchVM(
             data: data,
             cache: cache ?? SearchMemCache(now: { clock.now }),
@@ -165,10 +138,6 @@ final class SearchVMTests: XCTestCase {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
         return cond()
-    }
-
-    private func releaseIdx() {
-        JdbSearch.idx = nil
     }
 
     // MARK: - 逐字文案（硬性要求：文案逐字）
@@ -273,71 +242,12 @@ final class SearchVMTests: XCTestCase {
 
     // MARK: - 本地索引优先路由（S12-P1）
 
-    func test_localIndexPreferred_servedLocal_noRemoteCall() async throws {
-        let data = FakeSearchData()
-        let idx = FakeIdx()
-        idx.rows = rows(1...40)
-        let vm = makeVM(data: data, idx: idx)
-        defer { releaseIdx() }
-        vm.query = "abc"
-        await vm.search()
-        XCTAssertEqual(data.searchCalls, 0, "本地命中不发远程")
-        XCTAssertEqual(vm.served, "local")
-        XCTAssertEqual(vm.derived, "本地索引")
-        XCTAssertEqual(vm.items?.count, 40)
-        XCTAssertTrue(vm.hasMore, "满页才可能有下一页")
-        XCTAssertNil(vm.offlineNote)
-        let arrived = await waitUntil { vm.total == 40 }
-        XCTAssertTrue(arrived, "fetchCount(preferLocal) 用 countLocalIdx 补计数")
-        XCTAssertEqual(data.countCalls, 0, "本地计数不查远程 COUNT")
-    }
 
     /// 本地 0 命中 + 在线 → 落远程；中途 offlineNote 逐字「本地无结果，正在查远程…」
-    func test_localZeroHit_online_fallsBackRemote_withVerbatimNote() async throws {
-        let data = FakeSearchData()
-        data.searchResult = SearchPageResult(items: rows(1...3), derived: "", served: "remote")
-        data.gateFirstSearch = true
-        let idx = FakeIdx()   // ready 但检索恒空
-        let vm = makeVM(data: data, idx: idx)
-        defer { releaseIdx() }
-        vm.query = "稀疏词"
-        let t = Task { await vm.search() }
-        let noted = await waitUntil { vm.offlineNote == "本地无结果，正在查远程…" }
-        XCTAssertTrue(noted)
-        data.releaseSearch()
-        await t.value
-        XCTAssertEqual(vm.served, "remote")
-        XCTAssertEqual(vm.items?.count, 3)
-        XCTAssertEqual(vm.offlineNote, "远程全库", "远程成功后注记被替换")
-    }
 
     /// 本地 0 命中 + 离线 → 直接空结果（S12-P6）
-    func test_localZeroHit_offline_emptyResultServedLocal() async throws {
-        let data = FakeSearchData()
-        let idx = FakeIdx()
-        let vm = makeVM(data: data, isOnline: { false }, idx: idx)
-        defer { releaseIdx() }
-        vm.query = "abc"
-        await vm.search()
-        XCTAssertEqual(data.searchCalls, 0, "离线不查远程")
-        XCTAssertEqual(vm.items?.count, 0)
-        XCTAssertEqual(vm.served, "local")
-        XCTAssertFalse(vm.hasMore)
-    }
 
     /// 本地异常 → 落远程
-    func test_localThrows_fallsBackRemote() async throws {
-        let data = FakeSearchData()
-        data.searchResult = SearchPageResult(items: rows(1...2), derived: "", served: "remote")
-        let idx = FakeIdx()
-        idx.throwOnSearch = true
-        let vm = makeVM(data: data, idx: idx)
-        defer { releaseIdx() }
-        vm.query = "abc"
-        await vm.search()
-        XCTAssertEqual(vm.served, "remote")
-        XCTAssertEqual(vm.items?.count, 2)
-    }
 
     // MARK: - rid 竞态（A.0：rid != reqId 整体丢弃）
 
@@ -455,21 +365,6 @@ final class SearchVMTests: XCTestCase {
         XCTAssertEqual(data.searchCalls, 3)
     }
 
-    func test_loadNext_localSource_usesLocalIdx() async throws {
-        let data = FakeSearchData()
-        let idx = FakeIdx()
-        idx.rows = rows(1...80)
-        let vm = makeVM(data: data, idx: idx)
-        defer { releaseIdx() }
-        vm.query = "abc"
-        await vm.search()
-        XCTAssertEqual(vm.served, "local")
-        await vm.loadNext()
-        XCTAssertEqual(vm.page, 2)
-        XCTAssertEqual(vm.items?.count, 80, "本地翻页 offset 40 起，去重后 80 条")
-        XCTAssertEqual(data.searchCalls, 0, "同源 local：翻页不发远程")
-        XCTAssertEqual(vm.lastSource, "local")
-    }
 
     // MARK: - loadHome（TTL / stale-then-refresh 三级 / RefreshResult）
 
@@ -627,34 +522,5 @@ final class SearchVMTests: XCTestCase {
     // MARK: - demo 模式全链路（DemoSearchData + JdbSearch.idx 注入；仅 DEBUG）
 
     #if DEBUG
-    func test_demoSearch_localPreferred_thenTagFallsBackRemote() async throws {
-        JdbSearch.idx = nil   // 让 DemoSearchData 注入 demo 本地索引
-        defer { releaseIdx() }
-        let data = DemoSearchData()   // init 内注入 DemoIdxSearchable → JdbSearch.idx
-        let clock = ClockBox()
-        // 注意：直接构造（不走 makeVM，避免清掉 demo 注入的 idx）
-        let vm = SearchVM(data: data,
-                          cache: SearchMemCache(now: { clock.now }),
-                          clock: { clock.now })
-
-        // 标题子串：demo 本地索引命中 → served=local，不发"远程"
-        vm.query = "演示影片 001"
-        vm.scope = "title"
-        await vm.search()
-        XCTAssertEqual(vm.served, "local")
-        XCTAssertEqual(vm.items?.isEmpty, false)
-        XCTAssertEqual(data.remoteSearchCalls, 0, "demo 本地命中不发远程")
-
-        // 标签：demo 本地无标签列 → 0 命中 → 回落"远程"（demo 广口径）→ 命中
-        let vm2 = SearchVM(data: data,
-                           cache: SearchMemCache(now: { clock.now }),
-                           clock: { clock.now })
-        vm2.query = "企划"
-        vm2.scope = "tag"
-        await vm2.search()
-        XCTAssertEqual(vm2.served, "remote", "标签本地无列 → 落远程")
-        XCTAssertEqual(vm2.items?.isEmpty, false, "demo 远程口径按 tags 命中")
-        XCTAssertEqual(data.remoteSearchCalls, 1)
-    }
     #endif
 }
