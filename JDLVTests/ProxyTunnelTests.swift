@@ -441,8 +441,8 @@ final class ProxyTunnelTests: XCTestCase {
         s.remotePort = String(port)
         s.remoteUser = user
         s.remotePass = pass
-        s.remoteJdb = "javdb_test"
-        s.remoteSht = "javdb_test"
+        s.remoteJdb = env["JDLV_TEST_PG_JDB"] ?? "jdlv_jdb_it"
+        s.remoteSht = env["JDLV_TEST_PG_SHT"] ?? "jdlv_sht_it"
         s.dbSsl = false
         s.connectTimeout = 5
         s.queryTimeout = 8

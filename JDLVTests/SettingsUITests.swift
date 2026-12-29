@@ -135,12 +135,6 @@ final class SettingsUITests: XCTestCase {
     }
 
     @MainActor
-    func testShadowLimitSentinelNormalizedToZero() {
-        let defaults = freshDefaults("clamp_limit")
-        let s = AppSettings.fromStorageJSON(defaults.data(forKey: AppSettings.storageDefaultsKey)!)
-    }
-
-    @MainActor
     func testViewModeAndProxyCdnLegacyMigration() {
         let defaults = freshDefaults("migrate")
         seed(defaults, ["big": true, "proxy_cdn": true])
@@ -180,7 +174,7 @@ final class SettingsUITests: XCTestCase {
 
         // 其余 db 字段样例：db_src / db_ssl / query_timeout / local_user / remote_pass / remote_sht
         let dbMutations: [(String, (inout AppSettings) -> Void)] = [
-            ("db_ssl", { $0.dbSsl = false }),
+            ("db_ssl", { $0.dbSsl.toggle() }),
             ("query_timeout", { $0.queryTimeout = 15 }),
             ("remote_pass", { $0.remotePass = "p" }),
             ("remote_sht", { $0.remoteSht = "sht2" }),
@@ -339,7 +333,7 @@ final class SettingsUITests: XCTestCase {
         var s = AppSettings()
         s.remoteHost = "10.0.0.5"                    // R4：测试注入，不依赖任何预置 IP
         s.remotePort = "5432"
-        XCTAssertEqual(SettingsCopy.summaryDb(s), "数据源 · PostgreSQL · 10.0.0.5:5432")
+        XCTAssertEqual(SettingsCopy.summaryDb(s), "PostgreSQL 远程库 · 10.0.0.5:5432")
         XCTAssertEqual(SettingsCopy.summaryProxy(s), "代理 · 数据库关 / jdb 图床关 / 98t 图床关")
         s.proxyDb = true
         XCTAssertEqual(SettingsCopy.summaryProxy(s), "代理 · 数据库开 / jdb 图床关 / 98t 图床关")
@@ -356,7 +350,7 @@ final class SettingsUITests: XCTestCase {
         live.shtMirrorHost = "abc.example"
         XCTAssertEqual(SettingsCopy.summaryShtImg(live: live, draft: s), "98t 图床 · abc.example")
         XCTAssertEqual(SettingsCopy.summarySemantic(installed: false), "语义模型 · 未导入 (语义搜索已禁用)")
-        XCTAssertEqual(SettingsCopy.summaryAbout, "JDLV Mobile · 远程库只读浏览客户端")
+        XCTAssertEqual(SettingsCopy.summaryAbout, "JDLV Mobile · PostgreSQL 远程库只读浏览客户端")
     }
 
     // MARK: 18. editChain 800ms 防抖合并（S14-P1 B01/R3）

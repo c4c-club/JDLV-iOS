@@ -147,13 +147,19 @@ jobs:
           echo "$(brew --prefix)/opt/postgresql@17/bin" >> "$GITHUB_PATH"
           export PATH="$(brew --prefix)/opt/postgresql@17/bin:$PATH"
           PGDATA_RUN="$RUNNER_TEMP/pgdata"
-          initdb -D "$PGDATA_RUN" --auth=trust --username=postgres >/dev/null
-          pg_ctl -D "$PGDATA_RUN" -l "$RUNNER_TEMP/postgres.log" -o "-p 5432 -h 127.0.0.1" start
+          ADMIN_BOOT_PASS="$(openssl rand -hex 16)"
+          echo "::add-mask::$ADMIN_BOOT_PASS"
+          printf "%s\n" "$ADMIN_BOOT_PASS" > "$RUNNER_TEMP/pgadmin.pw"
+          # 仅本地 Unix socket 允许 trust；TCP 管理账号与测试角色均强制 scram-sha-256，
+          # 以便错误口令单测真实走认证失败路径。
+          initdb -D "$PGDATA_RUN" --auth-local=trust --auth-host=scram-sha-256 --username=postgres --pwfile="$RUNNER_TEMP/pgadmin.pw" >/dev/null
+          rm -f "$RUNNER_TEMP/pgadmin.pw"
+          pg_ctl -D "$PGDATA_RUN" -l "$RUNNER_TEMP/postgres.log" -o "-p 5432 -h 127.0.0.1 -c password_encryption=scram-sha-256" start
           for i in $(seq 1 30); do pg_isready -h 127.0.0.1 -p 5432 && break; sleep 1; done
           FIXTURE_PASS="$(openssl rand -hex 16)"
           echo "::add-mask::$FIXTURE_PASS"
           export JDLV_PG_ADMIN_HOST=127.0.0.1 JDLV_PG_ADMIN_PORT=5432 JDLV_PG_ADMIN_USER=postgres
-          export JDLV_PG_ADMIN_PASS="" JDLV_TEST_PG_USER=jdlv_it JDLV_TEST_PG_PASS="$FIXTURE_PASS"
+          export JDLV_PG_ADMIN_PASS="$ADMIN_BOOT_PASS" JDLV_TEST_PG_USER=jdlv_it JDLV_TEST_PG_PASS="$FIXTURE_PASS"
           export JDLV_TEST_PG_JDB=jdlv_jdb_it JDLV_TEST_PG_SHT=jdlv_sht_it
           bash scripts/init_pg_fixtures.sh
           echo "JDLV_FIXTURE_PASS=$FIXTURE_PASS" >> "$GITHUB_ENV"

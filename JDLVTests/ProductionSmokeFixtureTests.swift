@@ -20,7 +20,7 @@ final class ProductionSmokeFixtureTests: XCTestCase {
         s.dbSsl = false
         AppBootstrap.box.update(s)
         AppBootstrap.injectRuntime()
-        let rows = try await Db.query("jdb", "select title from movies where number = ?", [.string("S001")])
+        let rows = try await Db.query("jdb", "select id, number, title from movies where number = ? limit 1", [.string("S001")])
         XCTAssertEqual(rows.first?.s("title"), "冒烟影片 S001", "CI 预置冒烟种子应就位")
     }
 }

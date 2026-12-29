@@ -75,7 +75,7 @@ final class SettingsPersistSerialTests: XCTestCase {
         // settings:local_pass（全量 run 2 实证被其它用例留下的值污染，本地Pass 变成
         // 键盘垃圾串 → 写失败断言假阴）。独立 service 下后台读恒为空。
         KeychainStore.service = "test_persist_serial_ks"
-        KeychainStore.delete("settings:local_pass")
+        KeychainStore.delete("settings:remote_pass")
         KeychainStore.delete("settings:remote_pass")
         KeychainStore.delete("lock_secret")
     }
@@ -102,7 +102,7 @@ final class SettingsPersistSerialTests: XCTestCase {
         store.updateSettings { $0.remotePass = "B" }
         await awaitChainTail(store)
 
-        XCTAssertEqual(fake.values(forKey: "settings:local_pass").last, "B",
+        XCTAssertEqual(fake.values(forKey: "settings:remote_pass").last, "B",
                        "慢写 A 在先快写 B 在后 → 最终持久化 B")
         XCTAssertEqual(store.settings.remotePass, "B")
     }
@@ -122,7 +122,7 @@ final class SettingsPersistSerialTests: XCTestCase {
         store.updateSettings { $0.remotePass = "A" }
         await awaitChainTail(store)
 
-        XCTAssertEqual(fake.values(forKey: "settings:local_pass").last, "A",
+        XCTAssertEqual(fake.values(forKey: "settings:remote_pass").last, "A",
                        "B 在链上先执行、A 后执行 → 最终持久化 A")
         XCTAssertEqual(store.settings.remotePass, "A")
     }
@@ -149,7 +149,7 @@ final class SettingsPersistSerialTests: XCTestCase {
         if case .saved = store.saveState {} else {
             XCTFail("重试后 saveState 必须 .saved，实际 \(store.saveState)")
         }
-        XCTAssertEqual(fake.values(forKey: "settings:local_pass"), ["X", "X"],
+        XCTAssertEqual(fake.values(forKey: "settings:remote_pass"), ["X", "X"],
                        "第一次（失败）+ 重试各一次物理调用，最终值 X")
     }
 
@@ -164,7 +164,7 @@ final class SettingsPersistSerialTests: XCTestCase {
             }
             await awaitChainTail(store)
             XCTAssertEqual(store.settings.remotePass, "v50", "round \(round)：内存终值")
-            let wrote = fake.values(forKey: "settings:local_pass")
+            let wrote = fake.values(forKey: "settings:remote_pass")
             XCTAssertEqual(wrote.last, "v50", "round \(round)：Keychain 终值")
             XCTAssertLessThanOrEqual(wrote.count, 50, "round \(round)：合并后不得超出请求数")
         }
@@ -181,7 +181,7 @@ final class SettingsPersistSerialTests: XCTestCase {
         store.updateSettings { $0.remotePass = "v3" }   // 合并
         await awaitChainTail(store)
 
-        XCTAssertEqual(fake.values(forKey: "settings:local_pass"), ["v3"],
+        XCTAssertEqual(fake.values(forKey: "settings:remote_pass"), ["v3"],
                        "链上待执行期间的连续修改合并为一次物理写，只写最新值")
         XCTAssertEqual(store.persistGeneration, 3, "代际按请求递增")
     }

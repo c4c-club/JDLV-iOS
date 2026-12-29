@@ -254,8 +254,9 @@ final class SettingsUITests: XCTestCase {
 
         // 11 张分组卡逐组展开走查（无崩溃）—— settings_group_<key> identifier 就在头行
         // 按钮上（SettingsGroupCard.header）→ 精确 tap 头行切换展开，无坐标兜底
+        // T08：缓存/离线影子索引分组已移除，仅走查当前仍挂载的分组卡
         let keys = ["db", "proxy", "jdbimg", "shtimg", "theme", "lock",
-                    "browse", "semantic", "cache", "shadow"]
+                    "browse", "semantic"]
         // R7-P7：展开→校验→立即收起 —— 10 组全展开时 AX 树过大, semantic 组附近
         // snapshot 连续超时（44602673573/44612220166×2/44764261026/44790621247 五轮
         // 中四轮 "main thread busy 30s"）；单组展开校验语义不变（crash 断言逐组保留）。

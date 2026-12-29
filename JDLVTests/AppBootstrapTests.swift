@@ -270,8 +270,10 @@ final class AppBootstrapTests: XCTestCase {
         s.remotePort = String(port)
         s.remoteUser = user
         s.remotePass = pass
-        s.remoteJdb = "javdb_test"
-        s.remoteSht = "javdb_test"
+        let jdbDb = env["JDLV_TEST_PG_JDB"] ?? "javdb_test"
+        let shtDb = env["JDLV_TEST_PG_SHT"] ?? "sehuatang_test"
+        s.remoteJdb = jdbDb
+        s.remoteSht = shtDb
         s.dbSsl = false
         s.connectTimeout = 5
         s.queryTimeout = 8
@@ -292,6 +294,6 @@ final class AppBootstrapTests: XCTestCase {
         XCTAssertEqual(p?.port, port)
         XCTAssertEqual(p?.user, user)
         XCTAssertEqual(p?.pass, pass)
-        XCTAssertEqual(p?.jdbDb, "javdb_test")
+        XCTAssertEqual(p?.jdbDb, jdbDb)
     }
 }

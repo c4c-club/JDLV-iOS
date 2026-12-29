@@ -103,7 +103,7 @@ public enum CdnRewrite {
     /// ★ S12-P2: 已知 98t 论坛图床 host 特征（可扩; 库内 sht_img_hosts.state=dead
     /// 的 tumblr/33img/wk920 等也属此类, 死域不计入 jdb 熔断）
     static let SHT_IMG_HOSTS = [
-        "imgbox", "tumblr", "shttupian", "shtfly", "sehuatang", "wk920", "33img"]
+        "imgbox", "tumblr", "shttupian", "shtfly", "sehuatang", "wk920", "33img", "djhdhs"]
     static let JDB_REFERER = "https://javdb580.com/"
     static let SHT_REFERER_FALLBACK = "https://www.sehuatang.org/"
     static let DEFAULT_PROXY_PORT = 7890
@@ -206,8 +206,8 @@ public enum CdnRewrite {
             if host == bh && up == bp { return .jdbOther }
         }
         // 3) 旧图床域：只用于识别历史链接（重写时输出当前 base_url，不用于拼装）
-        if host.contains("jdbstatic") { return .jdbWeb }
-        if host.contains("spfcas") { return .jdbApp }
+        if host == "jdbstatic.com" || host.hasSuffix(".jdbstatic.com") { return .jdbWeb }
+        if host == "spfcas.com" || host.hasSuffix(".spfcas.com") { return .jdbApp }
         // 4) javdb 主站/镜像 + 白名单路径
         if firstMatch(IMG_PATH_RE, low) != nil
             && (host.contains("javdb") || host.contains("jdforrepam")) {

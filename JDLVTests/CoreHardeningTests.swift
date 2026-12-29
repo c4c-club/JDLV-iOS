@@ -41,15 +41,15 @@ final class CoreHardeningTests: XCTestCase {
         s.remotePort = env["JDLV_TEST_PG_PORT"] ?? "5432"
         s.remoteUser = env["JDLV_TEST_PG_USER"] ?? "root"
         s.remotePass = env["JDLV_TEST_PG_PASS"] ?? ""
-        s.remoteJdb = "javdb_test"
-        s.remoteSht = "javdb_test"
+        s.remoteJdb = env["JDLV_TEST_PG_JDB"] ?? "javdb_test"
+        s.remoteSht = env["JDLV_TEST_PG_SHT"] ?? "sehuatang_test"
         s.dbSsl = false
         AppBootstrap.box.update(s)
         AppBootstrap.injectRuntime()
 
         // 精确可执行的只读标量查询（列序实现回归）
-        let rows = try await Db.query("jdb", "SELECT COUNT(*) AS c FROM movies")
-        XCTAssertEqual(rows.first?.i("c") ?? 0, rows.first?.i("c") ?? 0)
+        let rows = try await Db.query("jdb", "SELECT COUNT(*) AS c FROM movies m WHERE m.id IS NOT NULL")
+        XCTAssertGreaterThan(rows.first?.i("c") ?? 0, 0, "fixture 应含预置影片，标量列序读取回归")
     }
 
     // MARK: tablesStrict 类型化错误

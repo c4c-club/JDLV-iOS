@@ -347,12 +347,12 @@ final class MovieDetailVMTests: XCTestCase {
         XCTAssertFalse(vm.loading)
     }
 
-    // MARK: 影子兜底在线回填封面（covBackfilled；derived 含「本地缓存」）
+    // MARK: 远程缺失封面在线回填（T08 后仅认「远程库缺失封面」，不再认本地影子 derived）
 
     @MainActor
-    func testCoverBackfillOnShadowDerivedRow() async {
+    func testCoverBackfillOnRemoteMissingCoverRow() async {
         let src = MockSource()
-        var d = moviePayload(id: "100001", derived: "本地缓存 · 可能过期")
+        var d = moviePayload(id: "100001", derived: "远程库缺失封面")
         d["cover_url"] = ""
         src.responses = [d]
         src.covers = ["100001": "https://img.example/backfilled.jpg"]
