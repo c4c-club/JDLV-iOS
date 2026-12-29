@@ -40,7 +40,6 @@ final class AppBootstrapTests: XCTestCase {
 
     private func fixtureSettings() -> AppSettings {
         var s = AppSettings()
-        s.dbSrc = "remote"
         s.remoteHost = "10.1.2.3"
         s.remotePort = "3307"
         s.remoteUser = "u_it"
@@ -50,7 +49,7 @@ final class AppBootstrapTests: XCTestCase {
         s.dbSsl = true
         s.connectTimeout = 15
         s.queryTimeout = 30
-        s.jdbImgHost = "app"
+        s.jdbImgHost = ""
         s.shtMirrorHost = "mirror.example"
         return s
     }
@@ -198,7 +197,8 @@ final class AppBootstrapTests: XCTestCase {
         XCTAssertTrue(MySQLPool.shared.hasNetwork?() ?? false)
 
         // CdnRewrite 与同一快照盒同源（TestImages/图床 host 口径一致）
-        XCTAssertEqual(CdnRewrite.settings().jdbImgHost, "app")
+        XCTAssertEqual(CdnRewrite.settings().jdbImgHost, "")
+        XCTAssertEqual(CdnRewrite.activeImageBaseURL(), "https://tp.spfcas.com/rhe951l4q")
         // applyHostOnly：shtMirrorHost → 内存 shtHost（首帧前生效，R-V6 前置）
         XCTAssertEqual(CdnRewrite.shtHost, "mirror.example")
     }
@@ -208,7 +208,7 @@ final class AppBootstrapTests: XCTestCase {
     @MainActor
     func testCdnInjectionBeforeAnySettingsView() {
         var s = AppSettings()
-        s.jdbImgHost = "web"
+        s.jdbImgHost = "https://c0.jdbstatic.com"
         s.shtMirror = "https://mirror.example"
         s.shtMirrorHost = "mirror.example"
         s.proxyCdnJdb = true
@@ -217,7 +217,7 @@ final class AppBootstrapTests: XCTestCase {
         AppBootstrap.injectRuntime()
 
         let cs = CdnRewrite.settings()
-        XCTAssertEqual(cs.jdbImgHost, "web")
+        XCTAssertEqual(cs.jdbImgHost, "https://c0.jdbstatic.com")
         XCTAssertEqual(cs.shtMirrorHost, "mirror.example")
         XCTAssertTrue(cs.proxyCdnJdb)
         XCTAssertEqual(cs.imageCacheMb, 256)

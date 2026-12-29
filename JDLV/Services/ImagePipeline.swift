@@ -324,57 +324,31 @@ final class ImagePipeline: ImageLoading {
         }
     }
 
-    /// jdb 图片: 404/410 → 备用图床; 解码/魔数不过 → 备用图床重试一次;
-    /// 传输失败（超时/DNS/重置）→ 备用图床重试一次（R7-P5 A2: 原直接上抛,
-    /// 无代理时 c0 头像全灭而封面不受影响 —— 传输层错误同样该换图床）
+    /// jdb 图片（T10）：只按当前 URL（已由当前 base_url 重写）请求一次；
+    /// 404/410、魔数/解码失败、传输失败均不再自动切换任何硬编码备用域名。
+    /// 失败由上层负缓存/熔断处理；允许可重试同 URL，这里采用负缓存避免重复失败请求。
     private func verifiedJdbFetch(_ u: String, _ kind: CdnKind) async throws -> Data {
-        do {
-            return try await jdbVerifyCore(u, kind)
-        } catch let e as TransportFailure {
-            guard let altUrl = CdnRewrite.altJdbImgUrl(u) else {
-                altMark(false, "transport no-alt", url: u)
-                throw e
-            }
-            if let (d, _) = try? await fetchRaw(url: altUrl, kind: kind),
-               let dec = verifiedData(d) {
-                altMark(true, "transport", url: u)
-                return dec
-            }
-            altMark(false, "transport alt-fail", url: u)
-            throw e
-        }
+        let dec = try await jdbVerifyCore(u, kind)
+        return dec
     }
 
-    /// 主体: 一次 fetchRaw + 404/410 换床 + 解码失败换床（transport 由外层捕获）
+    /// 主体: 一次 fetchRaw + 自适应解码 + 魔数验证（失败直接抛错，不换床）
     private func jdbVerifyCore(_ u: String, _ kind: CdnKind) async throws -> Data {
         let (data, code) = try await fetchRaw(url: u, kind: kind)
         if code == 404 || code == 410 {
-            guard let altUrl = CdnRewrite.altJdbImgUrl(u) else {
-                altMark(false, "alt unreachable (code=\(code))", url: u)
-                throw FetchFailure("alt unreachable (code=\(code))")
-            }
-            if let (d, _) = try? await fetchRaw(url: altUrl, kind: kind),
-               let dec = verifiedData(d) {
-                altMark(true, "code=\(code)", url: u)
-                return dec
-            }
-            altMark(false, "alt unreachable (code=\(code))", url: u)
-            throw FetchFailure("alt unreachable (code=\(code))")
+            markJdbFailure("code=\(code)", url: u)
+            throw FetchFailure("HTTP \(code)")
+        }
+        guard (200..<300).contains(code) else {
+            markJdbFailure("code=\(code)", url: u)
+            throw FetchFailure("HTTP \(code)")
         }
         let dec = CdnRewrite.deobfuscateAuto(data)
-        if CdnRewrite.isImageMagic(dec) { return dec }
-        // 解码/验证失败 → 备用图床重试一次（独立新请求, 重试结果同样过校验）
-        guard let altUrl = CdnRewrite.altJdbImgUrl(u) else {
-            altMark(false, "no alt cdn", url: u)
-            throw FetchFailure("no alt cdn (code=\(code))")
+        guard CdnRewrite.isImageMagic(dec) else {
+            markJdbFailure("verify failed", url: u)
+            throw FetchFailure("jdb image verify failed")
         }
-        if let (d, _) = try? await fetchRaw(url: altUrl, kind: kind),
-           let dec2 = verifiedData(d) {
-            altMark(true, "decode fail", url: u)
-            return dec2
-        }
-        altMark(false, "alt verify failed", url: u)
-        throw FetchFailure("alt verify failed")
+        return dec
     }
 
     /// 读 body → 自适应解码 → 魔数验证; 不过关返回 nil（Android verified()）
@@ -383,11 +357,9 @@ final class ImagePipeline: ImageLoading {
         return CdnRewrite.isImageMagic(dec) ? dec : nil
     }
 
-    /// 备用图床打点: 区分"主图床 404/解码失败但备用成功"与"彻底失败"（★ S12-P2, 载荷逐字）
-    private func altMark(_ ok: Bool, _ why: String, url: String) {
-        let altKind = url.lowercased().contains("spfcas") ? "web" : "app"
-        Perf.mark("img.err",
-                  "alt=\(altKind) ok=\(ok ? 1 : 0) why=\(why) host=\(CdnRewrite.hostOnly(url))")
+    /// jdb 失败打点（T10：不再出现 app/web 备用图床切换）。
+    private func markJdbFailure(_ why: String, url: String) {
+        Perf.mark("img.err", "ok=0 why=\(why) host=\(CdnRewrite.hostOnly(url))")
     }
 
     // MARK: - 直连失败自动代理回退（ProxyFallbackInterceptor 语义）

@@ -3,83 +3,114 @@ import XCTest
 import JDLVCore
 
 //
-//  CdnFallbackTests.swift —— R7-P5（任务 06）图床回退矩阵。
+//  CdnFallbackTests.swift —— T10 图床 base_url 模型、迁移与毒丸解码。
 //
 //  覆盖：
-//  - jdbImgUrl /avatars/ 强制 APP CDN（app/web/自定义镜像 × http/https × 完整/裸路径）;
-//  - covers 不强制（跟随用户图床选择）;
-//  - altJdbImgUrl app↔web 互换（transport 回退的目标生成）;
+//  - 唯一默认 base_url：旧链接（含 /rhe951l4q/ 前缀）截断为白名单路径后拼 base_url；
+//  - 自定义 base_url（尾 / 与无 / 等价；http(s) 原样保留；空保存回默认）；
+//  - 不带协议前缀特判、头像也统一走 base_url；
+//  - SHT / EXTERNAL 原样直通，绝不拼 base_url；
+//  - 自定义 host（含 host:port）被 kindOf/isJdbImgUrl 识别为 jdb，毒丸解码+魔数验证仍生效；
 //  - FailedURLCache 30s 负缓存（拦截/过期惰性放行/clear 手动重试放行）。
 //
-//  transport→alt 的网络行为无法在本套件 mock（ImagePipeline 持真实 URLSession），
-//  由真机/远程库验证（p5 证据 + BLOCKED(ENV) 记录）。
-//
+//  transport/404/毒丸失败只走当前 URL（不再自动切换硬编码备用域名）由
+//  T10 ImagePipeline 无备用分支保证；真机/远程库网络走查不在 Windows 环境执行。
+
 final class CdnFallbackTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        CdnRewrite.settingsProvider = { CdnSettings() }   // 默认 app 图床 + 无代理
+        CdnRewrite.settingsProvider = { CdnSettings() }
     }
 
-    // MARK: - 步骤 2：avatars 强制 APP CDN
+    private func withBase(_ base: String) {
+        CdnRewrite.settingsProvider = { CdnSettings(jdbImgHost: base) }
+    }
 
-    func testAvatarsForcedToAppCdnFromWebUrl() {
+    func testDefaultBaseBuildsCanonicalCoverURL() {
         XCTAssertEqual(
-            CdnRewrite.jdbImgUrl("https://c0.jdbstatic.com/avatars/ab/abc.jpg"),
-            "https://tp.spfcas.com/rhe951l4q/avatars/ab/abc.jpg")
-    }
-
-    func testAvatarsForcedToAppCdnFromHttpUrl() {
+            CdnRewrite.jdbImgUrl("/covers/g0/g09qA.jpg"),
+            "https://tp.spfcas.com/rhe951l4q/covers/g0/g09qA.jpg")
         XCTAssertEqual(
-            CdnRewrite.jdbImgUrl("http://c0.jdbstatic.com/avatars/ab/abc.jpg"),
-            "https://tp.spfcas.com/rhe951l4q/avatars/ab/abc.jpg")
+            CdnRewrite.jdbImgUrl("https://tp.spfcas.com/rhe951l4q/covers/g0/g09qA.jpg"),
+            "https://tp.spfcas.com/rhe951l4q/covers/g0/g09qA.jpg")
     }
 
-    func testAvatarsForcedToAppCdnFromBarePath() {
-        XCTAssertEqual(
-            CdnRewrite.jdbImgUrl("/avatars/ab/abc.jpg"),
-            "https://tp.spfcas.com/rhe951l4q/avatars/ab/abc.jpg")
-    }
-
-    func testAvatarsForcedEvenWhenUserPicksWeb() {
-        CdnRewrite.settingsProvider = { CdnSettings(jdbImgHost: "web") }
-        XCTAssertEqual(
-            CdnRewrite.jdbImgUrl("https://c0.jdbstatic.com/avatars/ab/abc.jpg"),
-            "https://tp.spfcas.com/rhe951l4q/avatars/ab/abc.jpg",
-            "web 设置下头像仍强制 APP CDN（c0 无代理不可达 → 头像全灭根因）")
-    }
-
-    func testAvatarsForcedEvenWhenUserSetsCustomMirror() {
-        CdnRewrite.settingsProvider = { CdnSettings(jdbImgHost: "https://mirror.example.com") }
-        XCTAssertEqual(
-            CdnRewrite.jdbImgUrl("/avatars/ab/abc.jpg"),
-            "https://tp.spfcas.com/rhe951l4q/avatars/ab/abc.jpg",
-            "自定义镜像下头像同样强制 APP CDN")
-    }
-
-    // MARK: - covers 不强制（跟随用户设置）
-
-    func testCoversFollowUserSetting() {
+    func testDefaultBaseStripsLegacyPrefixBeforeRewriting() {
         XCTAssertEqual(
             CdnRewrite.jdbImgUrl("https://c0.jdbstatic.com/covers/ab/abc.jpg"),
-            "https://tp.spfcas.com/rhe951l4q/covers/ab/abc.jpg",
-            "默认 app: c0 封面重写到 spfcas")
-        CdnRewrite.settingsProvider = { CdnSettings(jdbImgHost: "web") }
+            "https://tp.spfcas.com/rhe951l4q/covers/ab/abc.jpg")
         XCTAssertEqual(
-            CdnRewrite.jdbImgUrl("https://c0.jdbstatic.com/covers/ab/abc.jpg"),
-            "https://c0.jdbstatic.com/covers/ab/abc.jpg",
-            "web 设置: 封面留在 c0（与头像不同, 封面多为 spfcas 系直连可达）")
+            CdnRewrite.jdbImgUrl("https://tp.spfcas.com/rhe951l4q/avatars/ab/abc.jpg"),
+            "https://tp.spfcas.com/rhe951l4q/avatars/ab/abc.jpg")
     }
 
-    // MARK: - altJdbImgUrl 互换（transport 回退目标）
+    func testCustomBaseWithAndWithoutTrailingSlashAreEqual() {
+        withBase("https://mirror.example.com")
+        let a = CdnRewrite.jdbImgUrl("/covers/ab/abc.jpg")
+        let b = CdnRewrite.jdbImgUrl("https://c0.jdbstatic.com/covers/ab/abc.jpg")
+        XCTAssertEqual(a, "https://mirror.example.com/covers/ab/abc.jpg")
+        XCTAssertEqual(a, b)
+        withBase("https://mirror.example.com/")
+        XCTAssertEqual(CdnRewrite.jdbImgUrl("/covers/ab/abc.jpg"), a)
+    }
 
-    func testAltSwapsAppToWebAndBack() {
+    func testCustomBaseDoesNotAutoAppendPrefixForSpfcasLikeHost() {
+        withBase("https://tp.spfcas.com")
+        XCTAssertEqual(CdnRewrite.jdbImgUrl("/covers/ab/abc.jpg"), "https://tp.spfcas.com/covers/ab/abc.jpg")
+        XCTAssertFalse(CdnRewrite.isJdbImgUrl("https://evil-spfcas.example.net/covers/x.jpg"))
+    }
+
+    func testAvatarsFollowBaseURLNotLegacyHost() {
+        withBase("https://mirror.example.com/base")
         XCTAssertEqual(
-            CdnRewrite.altJdbImgUrl("https://tp.spfcas.com/rhe951l4q/avatars/ab/abc.jpg"),
-            "https://c0.jdbstatic.com/avatars/ab/abc.jpg")
-        XCTAssertEqual(
-            CdnRewrite.altJdbImgUrl("https://c0.jdbstatic.com/avatars/ab/abc.jpg"),
-            "https://tp.spfcas.com/rhe951l4q/avatars/ab/abc.jpg")
+            CdnRewrite.jdbImgUrl("https://c0.jdbstatic.com/avatars/ab/abc.jpg"),
+            "https://mirror.example.com/base/avatars/ab/abc.jpg")
+    }
+
+    func testEmptyOrLegacySettingFallsBackToDefault() {
+        withBase("")
+        XCTAssertEqual(CdnRewrite.jdbImgUrl("/covers/a/b.jpg"), "https://tp.spfcas.com/rhe951l4q/covers/a/b.jpg")
+        withBase("app")
+        XCTAssertEqual(CdnRewrite.jdbImgUrl("/covers/a/b.jpg"), "https://tp.spfcas.com/rhe951l4q/covers/a/b.jpg")
+        withBase("web")
+        XCTAssertEqual(CdnRewrite.jdbImgUrl("/covers/a/b.jpg"), "https://c0.jdbstatic.com/covers/a/b.jpg")
+    }
+
+    func testShtImageIsPassedThroughUnchanged() {
+        withBase("https://mirror.example.com/base")
+        let sht = "https://tu.djhdhs.us/attachments/1.jpg"
+        XCTAssertEqual(CdnRewrite.jdbImgUrl(sht), sht)
+        XCTAssertEqual(CdnRewrite.kindOf(sht), .sht)
+        XCTAssertFalse(CdnRewrite.isJdbImgUrl(sht))
+    }
+
+    func testExternalImageIsPassedThroughUnchanged() {
+        withBase("https://mirror.example.com/base")
+        let ext = "https://instagram.com/a.jpg"
+        XCTAssertEqual(CdnRewrite.jdbImgUrl(ext), ext)
+        XCTAssertEqual(CdnRewrite.kindOf(ext), .external)
+        XCTAssertFalse(CdnRewrite.isJdbImgUrl(ext))
+    }
+
+    func testCustomHostIncludingPortIsRecognizedAsJdb() {
+        withBase("https://img.example.com:8443/base/")
+        XCTAssertEqual(CdnRewrite.kindOf("https://img.example.com:8443/base/covers/a.jpg"), .jdbOther)
+        XCTAssertTrue(CdnRewrite.isJdbImgUrl("https://img.example.com:8443/base/covers/a.jpg"))
+        XCTAssertTrue(CdnRewrite.isJdbImgUrl("https://img.example.com:8443/avatars/a.jpg"))
+        // 不同端口不是当前生效 base_url，避免误伤
+        XCTAssertFalse(CdnRewrite.isJdbImgUrl("https://img.example.com:9443/base/covers/a.jpg"))
+    }
+
+    func testCustomHostPoisonDecodeAndMagicStillWork() {
+        withBase("https://img.example.com/base")
+        let plain = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46])
+        let d: UInt8 = 0x5A
+        var poison = Data([d])
+        poison.append(contentsOf: plain.map { $0 ^ d })
+        XCTAssertEqual(CdnRewrite.deobfuscateAuto(poison), plain)
+        XCTAssertTrue(CdnRewrite.isImageMagic(CdnRewrite.deobfuscateAuto(poison)))
+        XCTAssertFalse(CdnRewrite.isImageMagic(Data("not-an-image".utf8)))
     }
 
     // MARK: - 步骤 3：负缓存

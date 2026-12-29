@@ -220,7 +220,7 @@ final class SettingsUITests: XCTestCase {
                        { (s: inout AppSettings) in s.proxyCdn = true },
                        { (s: inout AppSettings) in s.proxyCdnJdb = true },
                        { (s: inout AppSettings) in s.proxyCdnSht = true },
-                       { (s: inout AppSettings) in s.jdbImgHost = "web" },
+                       { (s: inout AppSettings) in s.jdbImgHost = "https://c0.jdbstatic.com" },
                        { (s: inout AppSettings) in s.shtMirror = "https://x.example" },
                        { (s: inout AppSettings) in s.shtMirrorHost = "x.example" }] {
             var m = store.settings

@@ -200,13 +200,13 @@ enum SettingsDiagnostics {
         var failed: Bool    // error 红（有 err）；否则 tertiary
     }
 
-    /// 单条结果行格式化（逐字模板；kind: app/web/sht/ext）
+    /// 单条结果行格式化（逐字模板；jdb 为当前 base_url 目标，另有 sht/ext）
     static func selfTestLine(kind: String, code: Int, bytes: Int,
                              decoded: Bool, ms: Int64, err: String) -> SelfTestLine {
         if err == "库内暂无样例" {
             return SelfTestLine(text: "\(kind) · 库内暂无样例", ok: false, failed: true)
         }
-        let isJdb = kind == "app" || kind == "web"
+        let isJdb = kind == "jdb"
         let label = isJdb ? "解码" : "图片"
         let ok = err.isEmpty && (isJdb ? decoded : decoded && code == 200)
         if err.isEmpty {
@@ -226,7 +226,7 @@ enum SettingsDiagnostics {
                 SelfTestLine(text: "\(kind) 200 · 45KB · \(label)OK · 88ms（演示模式）",
                              ok: true, failed: false)
             }
-            return [demo("app", "解码"), demo("web", "解码"), demo("sht", "图片"), demo("ext", "图片"),
+            return [demo("jdb", "解码"), demo("sht", "图片"), demo("ext", "图片"),
                     SelfTestLine(text: "avatar/cover 6/6 OK（演示模式）", ok: true, failed: false)]
         }
         let results = await CdnSelfTest.run()

@@ -4,8 +4,8 @@
 //
 //  P12：设置页 ③ jdb 图床（§4）/ ③ 98t 图床（§5）/ ④ 外观（§6）/ ④ 启动锁（§7 + 10 §8.8/8.9）。
 //
-//  - jdb 图床：三选一（app/web/自定义 URL 同字段 jdb_img_host）+ 自定义镜像（实时 normalizeUrl）
-//    + 图床自检四条结果表 + 重置图片冷却 + 失败率诊断行（1s 轮询 ImgBreaker.diagnostic）。
+//  - jdb 图床（T10）：唯一 base_url 文本框（空保存回默认，实时 normalizeUrl，https 校验，允许明文 HTTP 时保留 http）
+//    + 图床自检结果表（按当前 base_url）+ 重置图片冷却 + 失败率诊断行。
 //  - 98t：先 autoSave 再 CdnSniffer.request（25s 单飞/可取消）；成功 host 自动持久化 sht_mirror_host。
 //  - 启动锁：类型切换经 LockSetup.needsConfirmation 二次确认；PIN/图案设置弹层复用
 //    LockSecrets.hashSecret（LockView P6 接口）；落盘走 SettingsStore.applyLockChange（Keychain）。
@@ -14,7 +14,7 @@
 import SwiftUI
 import JDLVCore
 
-// MARK: - ③ jdb 图床 — key `jdbimg`（§4 逐字）
+// MARK: - ③ jdb 图床 — key `jdbimg`（T10: base_url 模型）
 
 struct JdbImageCard: View {
 
@@ -23,16 +23,32 @@ struct JdbImageCard: View {
     @Environment(\.appTheme) private var theme
     @Environment(\.scenePhase) private var scenePhase
 
-    @State private var customMirror = ""
+    @State private var baseText = ""
     @State private var loaded = false
     @State private var selfBusy = false
     @State private var selfLines: [SettingsDiagnostics.SelfTestLine] = []
     @State private var diagText = ""
 
-    /// 当前 chip 值：app / web / custom（自定义 URL 同字段）
-    private var chipValue: String {
-        let v = store.settings.jdbImgHost
-        return (v == "app" || v == "web") ? v : "custom"
+    /// 归一/校验用户输入的 base_url：
+    /// - 空/空白 → ""（保存为空即回默认，由 CdnRewrite 唯一默认常量解析）
+    /// - https:// 开头的完整地址 → 合法；http:// 仅在 allowInsecureHTTP 开启时合法
+    /// - 其它协议/无 host → nil（显示校验提示，保留上次已保存的有效值）
+    private func normalizedInput(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "" }
+        let normalized = CdnRewrite.normalizeUrl(trimmed)
+        guard let u = URL(string: normalized),
+              let scheme = u.scheme?.lowercased(), let host = u.host, !host.isEmpty,
+              scheme == "https" || (scheme == "http" && store.settings.allowInsecureHTTP) else {
+            return nil
+        }
+        return normalized
+    }
+
+    private var inputIsInvalid: Bool {
+        let t = baseText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return false }
+        return normalizedInput(t) == nil
     }
 
     var body: some View {
@@ -42,23 +58,21 @@ struct JdbImageCard: View {
             rememberKey: "jdbimg",
             summary: SettingsCopy.summaryJdbImg(s, failureRate: ImgBreaker.shared.failureRatePct()),
         ) {
-            SettingsSegmented(label: SettingsCopy.jdbImgHostLabel,
-                              options: [
-                                        (SettingsCopy.jdbImgApp, "app"), (SettingsCopy.jdbImgWeb, "web"), (SettingsCopy.jdbImgCustom, "custom")],
-                              current: chipValue) { v in
-                editNow { $0.jdbImgHost = v }
+            MirrorField(label: SettingsCopy.jdbImgHostLabel,
+                        text: $baseText,
+                        placeholder: SettingsCopy.jdbMirrorPh) { v in
+                guard let normalized = normalizedInput(v) else { return }
+                editDebounced { $0.jdbImgHost = normalized }
             }
-
-            SettingsNote(text: SettingsCopy.jdbImgDesc(chipValue), topPad: 4)
-
-            if chipValue == "custom" {
-                MirrorField(label: SettingsCopy.jdbMirrorLabel,
-                            text: $customMirror,
-                            placeholder: SettingsCopy.jdbMirrorPh) { v in
-                    editDebounced { $0.jdbImgHost = CdnRewrite.normalizeUrl(v) }
-                }
+            SettingsTextButton(title: SettingsCopy.jdbImgDefaultButton) {
+                baseText = ""
+                Task { await store.editNow { $0.jdbImgHost = "" } }
             }
-
+            SettingsNote(text: SettingsCopy.jdbImgDesc, topPad: 4)
+            if inputIsInvalid {
+                SettingsNote(text: SettingsCopy.jdbImgInvalidURL, topPad: 2, color: theme.red)
+            }
+            AppText("当前生效：\(CdnRewrite.activeImageBaseURL(s.jdbImgHost))", lvl: .meta, color: theme.accent2)
             SettingsNote(text: SettingsCopy.jdbFixedNote, topPad: 2)
 
             // R4 S1：明文 HTTP 镜像显式开关（默认关；开启即 MITM 风险自担）
@@ -77,6 +91,7 @@ struct JdbImageCard: View {
                                  busy: selfBusy) {
                 runSelfTest()
             }
+            SettingsNote(text: SettingsCopy.jdbImgSelfTestPrefix + CdnRewrite.activeImageBaseURL(s.jdbImgHost), topPad: 2)
             ForEach(selfLines.indices, id: \.self) { i in
                 let line = selfLines[i]
                 AppText(line.text, lvl: .meta,
@@ -100,7 +115,8 @@ struct JdbImageCard: View {
         .onAppear {
             guard !loaded else { return }
             loaded = true
-            customMirror = (chipValue == "custom") ? s.jdbImgHost : ""
+            // 显示当前生效地址（空/旧值也显示唯一默认 base_url）；用户可清空保存回默认。
+            baseText = CdnRewrite.activeImageBaseURL(s.jdbImgHost)
             diagText = ImgBreaker.shared.diagnostic()   // 展开即可见 → 首刷
         }
         .onChange(of: scenePhase) { phase in

@@ -80,7 +80,7 @@ enum SettingsCopy {
     }
 
     static func summaryJdbImg(_ s: AppSettings, failureRate: Int) -> String {
-        "jdb 图床 · \(s.jdbImgHost) · 失败率 \(failureRate)%"
+        "jdb 图床 · \(CdnRewrite.activeImageBaseURL(s.jdbImgHost)) · 失败率 \(failureRate)%"
     }
 
     static func summaryShtImg(live: AppSettings, draft: AppSettings) -> String {
@@ -157,20 +157,14 @@ enum SettingsCopy {
 
     // MARK: ③ jdb 图床（§4 逐字）
 
-    static let jdbImgHostLabel = "图床选择"
-    static let jdbImgApp = "app 图床 (推荐)"
-    static let jdbImgWeb = "网页图床"
-    static let jdbImgCustom = "自定义"
-    static func jdbImgDesc(_ v: String) -> String {
-        switch v {
-        case "web": return "c0.jdbstatic.com/covers/..."
-        case "custom": return "填入镜像域名, spfcas 系自动带 /rhe951l4q 前缀"
-        default: return "tp.spfcas.com/rhe951l4q/covers/... (风控最宽松)"
-        }
-    }
-    static let jdbMirrorLabel = "镜像地址"
-    static let jdbMirrorPh = "https://镜像域名 (spfcas 系自动带前缀)"
-    static let jdbFixedNote = "app 图床返回的混淆字节会自动解码并验证; 解码/验证失败自动切换备用图床重试"
+    static let jdbImgHostLabel = "图床 base_url"
+    static let jdbImgCard = "jdb 图床"
+    static let jdbImgDefaultButton = "恢复默认"
+    static let jdbImgDesc = "填写完整 base_url（含 https:// 与图床路径前缀）。留空并保存将恢复默认地址；地址末尾的 / 会自动去掉。"
+    static let jdbMirrorPh = CdnRewrite.DEFAULT_IMAGE_BASE_URL
+    static let jdbFixedNote = "jdb 图床返回的混淆字节会自动解码并验证图片格式；失败时只尝试当前 base_url，不自动切换备用域名。"
+    static let jdbImgInvalidURL = "输入无效：base_url 需为 https:// 开头的完整地址（开启“允许不安全 HTTP 镜像”时可使用 http://）。"
+    static let jdbImgSelfTestPrefix = "将按当前生效 base_url 探测："
     static let selfTestButton = "运行图床自检"
     static let selfTestBusy = "自检中…"
     static let resetCoolingButton = "重置图片冷却"

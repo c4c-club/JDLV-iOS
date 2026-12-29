@@ -84,7 +84,8 @@ final class ProxyProbeTests: XCTestCase {
         var s = AppSettings()
         s.proxyCdnJdb = false
         s.proxyCdnSht = false
-        s.jdbImgHost = ""
+        s.jdbImgHost = "https://not-default.invalid"
+        s.proxyCdnJdb = false
         s.shtMirrorHost = ""
         s.shtMirror = ""
         let r = await probe(s)

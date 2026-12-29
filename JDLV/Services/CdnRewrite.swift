@@ -5,18 +5,17 @@ import JDLVCore
 // 1. 代理可选 (图片 CDN HTTP 按 jdb / 98t 图床各自开关), 直连失败自动代理回退;
 // 2. DoH (阿里): 图床域名防污染解析, 失败回退系统 DNS (见 DoHResolver);
 // 3. 防盗链 Referer: jdb 网页图床认 javdb 主站, 98t 图床认论坛主站;
-// 4. jdb 图床三选 (设置页手动选择):
-//      app  = tp.spfcas.com/rhe951l4q/... (默认, 风控最宽松)
-//      web  = c0.jdbstatic.com/...       (备用)
-//      其他 = 自定义镜像 URL (spfcas 系镜像自动补 /rhe951l4q 前缀)
-//    app 图床返回毒丸: 响应 = [d] + 原图逐字节 XOR d (d 即响应首字节),
-//    管线自动解码 + 魔数验证 (解码看字节不看域名), 验证不过自动切备用图床重试。
+// 4. jdb 图床 base_url 模型（T10）：唯一默认 DEFAULT_IMAGE_BASE_URL；
+//    设置字段 jdbImgHost 存「完整 base_url」（含协议+路径前缀），空 → 默认；
+//    旧值 app/空 → 默认，旧值 web → 一次性迁移 https://c0.jdbstatic.com；自定义 http(s):// 原样保留。
+// jdb 图片返回毒丸时：响应 = [d] + 原图逐字节 XOR d（d 即响应首字节），
+//    管线自动解码 + 魔数验证（解码看字节不看域名），当前 base_url 失败不再切换硬编码备用域名。
 
 /// 设置快照（字段名 = Android AppSettings 同名字段, docs/_extract/13 §B）。
 /// P6 SettingsStore 落地后由 App 层注入:
 ///   CdnRewrite.settingsProvider = { SettingsStore.shared.snapshot() }
 public struct CdnSettings: Sendable {
-    public var jdbImgHost: String        // "app" / "web" / 自定义镜像 URL（默认 "app"）
+    public var jdbImgHost: String        // 完整 jdb 图床 base_url（空/默认 = DEFAULT_IMAGE_BASE_URL）
     public var shtMirror: String         // 98t 论坛主站地址（嗅探）
     public var shtMirrorHost: String     // 嗅探结果持久化 host
     public var proxyHost: String
@@ -30,7 +29,7 @@ public struct CdnSettings: Sendable {
     public var allowInsecureHTTP: Bool   // R4 S1：明文 HTTP 镜像显式开关 (默认 false)
 
     public init(
-        jdbImgHost: String = "app",
+        jdbImgHost: String = "",
         shtMirror: String = "",
         shtMirrorHost: String = "",
         proxyHost: String = "",
@@ -90,14 +89,17 @@ public enum CdnKind: CaseIterable, Sendable {
 public enum CdnRewrite {
     // MARK: - 常量（逐字）
 
-    public static let APP_CDN = "https://tp.spfcas.com"
-    public static let WEB_CDN = "https://c0.jdbstatic.com"
-    /// app 图床路径前缀（硬编码在 jdbImgUrl/altJdbImgUrl 里, 非独立常量的形态按此保留）
-    static let APP_CDN_PREFIX = "/rhe951l4q"
+    /// T10 唯一默认 base_url（含路径前缀；与桌面默认一致，iOS 仅保留此一处常量）。
+    public static let DEFAULT_IMAGE_BASE_URL = "https://tp.spfcas.com/rhe951l4q"
+    /// T10 旧设置一次性迁移：旧值 "web" → 该 URL（保留已选 web 的用户）。
+    static let LEGACY_WEB_IMAGE_BASE_URL = "https://c0.jdbstatic.com"
+    /// 旧设置值的字符串字面量（仅迁移/兼容判断，不用于任何运行时域名选择）。
+    static let LEGACY_APP_VALUE = "app"
+    static let LEGACY_WEB_VALUE = "web"
     public static let DESKTOP_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36"
     /// Referer 判定用（jdb 图床 host 特征）
-    static let JDB_IMG_HOSTS = ["jdbstatic", "jdforrepam", "spfcas", "javdb.com"]
+    static let JDB_IMG_HOSTS = ["jdforrepam", "javdb.com"]
     /// ★ S12-P2: 已知 98t 论坛图床 host 特征（可扩; 库内 sht_img_hosts.state=dead
     /// 的 tumblr/33img/wk920 等也属此类, 死域不计入 jdb 熔断）
     static let SHT_IMG_HOSTS = [
@@ -164,44 +166,60 @@ public enum CdnRewrite {
 
     // MARK: - 单一分类 kindOf
 
+    /// 当前生效的 jdb base_url（去尾斜杠；空/仅旧值 → 默认）。
+    /// 注意：旧存储值 app/web 由 AppSettings.fromStorage 迁移；这里也兜底，避免任何调用方拿到空 host。
+    public static func activeImageBaseURL(_ raw: String? = nil) -> String {
+        let v = (raw ?? settings().jdbImgHost).trimmingCharacters(in: .whitespacesAndNewlines)
+        if v.isEmpty || v == LEGACY_APP_VALUE { return DEFAULT_IMAGE_BASE_URL }
+        if v == LEGACY_WEB_VALUE { return LEGACY_WEB_IMAGE_BASE_URL }
+        return trimEndSlash(v)
+    }
+
+    /// 取 URL 的 host（小写）；解析失败时空串。
+    private static func lowerHost(_ raw: String) -> String {
+        URL(string: raw)?.host?.lowercased() ?? ""
+    }
+
     /**
-     * 图床单一分类（判定顺序不可乱, 全部小写比较）:
-     *  1) 空串 / 相对路径 (不含 "://") → jdbApp (保持旧行为, 调用方守卫)
-     *  2) host 含 "spfcas" → jdbApp
-     *  3) host 含 "jdbstatic" → jdbWeb
-     *  4) 仅当 jdbImgHost 是 http(s) 开头 (用户填了自定义镜像) 时取其 host,
-     *     当前 host 等于/包含它 → jdbOther
-     *     ★ 必须先判 http 前缀: 默认值 "app"/"web" 取 host 会得到空串, 空串
-     *       contains 恒 true → 所有 URL 都会被误判成 JDB_OTHER (灾难性误判)
-     *  5) 路径命中 IMG_PATH_RE 且 host 是 javdb 相关 (javdb/jdforrepam) → jdbOther
-     *  6) host 命中 98t 图床集合 (含 shtMirrorHost / shtMirror 的 host) → sht
-     *  7) 其它 → external (不重写/不解码/不代理, 熔断走弱化的 ext 桶)
+     * 图床单一分类（判定顺序，全部小写比较）:
+     *  1) 空串 / 相对路径 (不含 "://") → jdbApp (调用方守卫)
+     *  2) 当前生效 base_url 的 host（及端口）精确匹配 → jdbOther（用户自定义域名也归 jdb）
+     *  3) 旧图床域名（仅历史库中已有链接；运行时重写会改到 base_url）：含 jdbstatic → jdbWeb；含 spfcas → jdbApp
+     *  4) 路径命中 IMG_PATH_RE 且 host 是 javdb 相关 (javdb/jdforrepam) → jdbOther
+     *  5) host 命中 98t 图床集合 (含 shtMirrorHost / shtMirror 的 host) → sht
+     *  6) 其它 → external (不重写/不解码/不代理, 熔断走弱化的 ext 桶)
+     * 顺序要点：先认当前 base_url（自定义域必须走 jdb 与毒丸解码，不能被 98t/外链误判）；
+     * 再认旧图床域名以兼容历史 URL；不用域名片段 contains（避免 evil.example 误判）。
      */
     public static func kindOf(_ raw: String) -> CdnKind {
         let s = raw.trimmingCharacters(in: .whitespaces)
         if s.isEmpty || !s.contains("://") { return .jdbApp }
         let low = s.lowercased()
-        let host = hostOnly(s).lowercased()
-        if host.contains("spfcas") { return .jdbApp }
-        if host.contains("jdbstatic") { return .jdbWeb }
-        // 4) 用户自定义镜像（必须先判 http(s) 前缀, 见上方 ★ 注释）
-        let mirror = settings().jdbImgHost
-        if mirror.hasPrefix("http://") || mirror.hasPrefix("https://") {
-            let mh = hostOnly(mirror).lowercased()
-            if !mh.isEmpty && (host == mh || host.contains(mh)) { return .jdbOther }
+        let host = lowerHost(s)
+        // 2) 当前生效 base_url 的 host + 有效端口精确匹配（未写端口 = 方案默认端口；路径不参与比较）
+        let baseURL = URL(string: activeImageBaseURL())
+        let bh = baseURL?.host?.lowercased() ?? ""
+        if !bh.isEmpty {
+            let bp = baseURL?.port ?? (baseURL?.scheme?.lowercased() == "https" ? 443 : 80)
+            let u = URL(string: s)
+            let up = u?.port ?? (u?.scheme?.lowercased() == "https" ? 443 : 80)
+            if host == bh && up == bp { return .jdbOther }
         }
-        // 5) javdb 主站/镜像 + 白名单路径
+        // 3) 旧图床域：只用于识别历史链接（重写时输出当前 base_url，不用于拼装）
+        if host.contains("jdbstatic") { return .jdbWeb }
+        if host.contains("spfcas") { return .jdbApp }
+        // 4) javdb 主站/镜像 + 白名单路径
         if firstMatch(IMG_PATH_RE, low) != nil
             && (host.contains("javdb") || host.contains("jdforrepam")) {
             return .jdbOther
         }
-        // 6) 98t 论坛图床 (已知集合 + 嗅探/手填的镜像 host)
+        // 5) 98t 论坛图床 (已知集合 + 嗅探/手填的镜像 host)
         if SHT_IMG_HOSTS.contains(where: { host.contains($0) }) { return .sht }
         let smh = settings().shtMirrorHost
         if !isBlank(smh) && host.contains(smh.lowercased()) { return .sht }
         let sm = settings().shtMirror
         if sm.hasPrefix("http") {
-            let h = hostOnly(sm).lowercased()
+            let h = lowerHost(sm)
             if !h.isEmpty && host.contains(h) { return .sht }
         }
         return .external
@@ -221,48 +239,35 @@ public enum CdnRewrite {
 
     // MARK: - 路径白名单
 
-    /// 归一图片路径 /covers|small_covers|samples|avatars|articles/images|articles/xx/id.ext
-    /// （裸 id 生成封面路径; ★ S12-P2: kind 直接取正则 group 1, 含 "articles/images"）
+    /// 归一图片路径 /covers|small_covers|samples|avatars|articles/images|articles/xx/id.ext。
+    /// T10：匹配的是路径里的白名单段；旧链接带 /rhe951l4q/ 等前缀也截断成 /<kind>/<tail>，
+    /// 由 jdbImgUrl 拼当前 base_url（默认 base_url 已含 /rhe951l4q，不会重复）。
+    /// ★ alternation 顺序：articles/images 在 articles 前（原规则保留）。
     public static func imgPathOf(_ urlOrId: String) -> String? {
         guard let m = firstMatch(IMG_PATH_RE, urlOrId),
               m.numberOfRanges > 1, m.range(at: 1).location != NSNotFound,
               let kindRange = Range(m.range(at: 1), in: urlOrId) else { return nil }
         let kind = String(urlOrId[kindRange])
-        let tail = substringBefore(substringAfter(urlOrId, "\(kind)/", missing: ""), "?")
-        return tail.isEmpty ? nil : "/\(kind)/\(tail)"
+        let tail = substringBefore(substringAfter(urlOrId, kind + "/", missing: ""), "?")
+        return tail.isEmpty ? nil : "/" + kind + "/" + tail
     }
 
-    // MARK: - jdb 图床三选重建 / 备用
+    // MARK: - jdb 图床 base_url 重建 / 历史兼容
 
-    /// jdb 图片 URL 按用户图床设置重建 (app=spfcas+前缀 / web=c0 / 其他=自定义镜像)。
-    /// ★ S12-P2: 先过 kindOf —— SHT/EXTERNAL 一律原样返回, 绝不重写;
-    /// 路径不认识 (imgPathOf nil) → 原样返回, 绝不拼 null。
-    /// 这样: c0 的 articles 图 → 重写到 spfcas (实测 200); spfcas 的 articles 图 → 幂等不变。
+    /// jdb 图片 URL 按当前生效 base_url 重建（T10）:
+    /// - 先过 kindOf：SHT/EXTERNAL 原样返回，绝不拼 base_url；
+    /// - imgPathOf 统一提取白名单位置路径（旧链接含 /rhe951l4q/ 前缀也截断成 /covers/...）；
+    /// - base_url 去尾斜杠 + 规范化路径（不再按头像/域名特判 app/web，不再自动补前缀）；
+    /// - 路径不认识（imgPathOf nil）→ 原样返回，绝不拼 null。
     public static func jdbImgUrl(_ urlOrId: String) -> String {
         guard let path = imgPathOf(urlOrId) else { return urlOrId }
         switch kindOf(urlOrId) {
         case .sht, .external: return urlOrId
         default: break
         }
-        // R7-P5 A1：/avatars/ 强制 APP CDN —— WEB CDN (c0) 无代理不可达, 头像走 c0
-        // 时连接超时/重置全灭; 与用户图床选择无关, alt 回退链保持 app↔web 互换。
-        if path.hasPrefix("/avatars/") { return APP_CDN + APP_CDN_PREFIX + path }
-        let s = settings().jdbImgHost
-        if s == "web" { return WEB_CDN + path }
-        if isBlank(s) || s == "app" { return APP_CDN + APP_CDN_PREFIX + path }
-        // 自定义镜像（spfcas 系自动补前缀）
-        let base = trimEndSlash(s)
-        let pref = base.contains("spfcas") ? APP_CDN_PREFIX : ""
-        return base + pref + path
-    }
-
-    /// 主图床的备用: app↔web 互换 (自定义 → web)
-    public static func altJdbImgUrl(_ url: String) -> String? {
-        guard let path = imgPathOf(url) else { return nil }
-        let host = hostOnly(url)
-        if host.contains("spfcas") { return WEB_CDN + path }
-        if host.contains("jdbstatic") { return APP_CDN + APP_CDN_PREFIX + path }
-        return WEB_CDN + path
+        let base = activeImageBaseURL()
+        if base.isEmpty { return DEFAULT_IMAGE_BASE_URL + path }
+        return base + path
     }
 
     // MARK: - 毒丸解码 / 魔数（逐字字节序列）
@@ -310,7 +315,7 @@ public enum CdnRewrite {
     /// （移植桌面端 server._img_referer; shtMirror 空则兜 sehuatang 主站, 确保尾随 /）
     public static func refererFor(_ url: String) -> String {
         let low = url.lowercased()
-        if JDB_IMG_HOSTS.contains(where: { low.contains($0) }) {
+        if JDB_IMG_HOSTS.contains(where: { low.contains($0) }) || kindOf(url).isJdb {
             return JDB_REFERER
         }
         let sm = settings().shtMirror
@@ -423,10 +428,10 @@ public enum CdnRewrite {
     }
 
     private static func rewriteOnce(_ url: String) -> String {
-        // jdb 图片: 按用户图床设置重建 (app=spfcas / web=c0 / 自定义)
+        // jdb 图片: 按当前生效 base_url 重建（SHT/EXTERNAL 已在 kindOf 排除）
         if isAbsoluteHttpUrl(url) && isJdbImgUrl(url) { return jdbImgUrl(url) }
         // 98t 图床 host 替换（只换 host 不换路径）
-        if let sh = shtHost, url.hasPrefix("http"), isImageExt(url), !url.contains("spfcas") {
+        if let sh = shtHost, url.hasPrefix("http"), isImageExt(url), !isJdbImgUrl(url) {
             return withHost(url, sh)
         }
         return url

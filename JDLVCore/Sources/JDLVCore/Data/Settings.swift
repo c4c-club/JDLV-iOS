@@ -47,7 +47,7 @@ public struct AppSettings: Equatable {
     public var rdAltB: String = "#9aa0ad"        // 阅读器替换色 B
     public var proxyHost: String = ""
     public var proxyPort: String = "7890"
-    public var jdbImgHost: String = "app"        // app / web / 自定义镜像 URL
+    public var jdbImgHost: String = ""           // T10：完整 base_url；空 = 默认（CdnRewrite.DEFAULT_IMAGE_BASE_URL）
     public var shtMirror: String = ""            // 98t 论坛主站地址（嗅探）
     public var shtMirrorHost: String = ""
     public var lockType: String = "none"         // none / pin / pattern / biometric
@@ -245,7 +245,18 @@ public extension AppSettings {
         s.rdAltB = readS(d, "rd_alt_b", s.rdAltB)
         s.proxyHost = readS(d, "proxy_host", s.proxyHost)
         s.proxyPort = readS(d, "proxy_port", s.proxyPort)
-        s.jdbImgHost = readS(d, "jdb_img_host", s.jdbImgHost)
+        let storedImgHost = readS(d, "jdb_img_host", s.jdbImgHost)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if storedImgHost == "app" || storedImgHost.isEmpty {
+            // T10 一次性迁移：旧值/空 → 默认 base_url 的规范值（空，由 CdnRewrite 唯一默认常量解析）
+            s.jdbImgHost = ""
+        } else if storedImgHost == "web" {
+            // T10 一次性迁移：保留已选 web 图床 → 完整 URL；不再按旧枚举分支拼接
+            s.jdbImgHost = "https://c0.jdbstatic.com"
+        } else {
+            // 已是 http(s)://... 的自定义 URL 原样保留；其它值也原样保留（不反复覆盖用户输入）
+            s.jdbImgHost = storedImgHost
+        }
         s.shtMirror = readS(d, "sht_mirror", s.shtMirror)
         s.shtMirrorHost = readS(d, "sht_mirror_host", s.shtMirrorHost)
         s.lockType = readS(d, "lock_type", s.lockType)

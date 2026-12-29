@@ -27,14 +27,14 @@ enum ProxyProbe {
 
     static let timeoutInterval: TimeInterval = 10
 
-    /// 目标选择（13 §5.1 顺序）；只接受 http(s) URL（jdbImgHost 默认值 "app" 非 URL）
+    /// 目标选择（13 §5.1 顺序）；当前生效 jdb base_url（空/默认 → 唯一默认常量）
     static func target(of s: AppSettings) -> String? {
         let normalize: (String) -> String? = { raw in
             let u = CdnRewrite.normalizeUrl(raw)
             guard u.hasPrefix("http://") || u.hasPrefix("https://") else { return nil }
             return u
         }
-        if s.proxyCdnJdb, let u = normalize(s.jdbImgHost) { return u }
+        if s.proxyCdnJdb { return CdnRewrite.activeImageBaseURL(s.jdbImgHost) }
         if s.proxyCdnSht, let u = normalize(s.shtMirrorHost) { return u }
         if let u = normalize(s.shtMirror) { return u }
         return nil
