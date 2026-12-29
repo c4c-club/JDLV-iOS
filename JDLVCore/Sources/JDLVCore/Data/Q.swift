@@ -342,9 +342,9 @@ public enum Q {
         async let hot = seg(
             "SELECT \(cols) FROM movies m ORDER BY want_watch_count DESC LIMIT ?",
             [.int(Int64(per))])
-        // ★ P7: rank 是 MySQL 8 保留字, 全部反引号 (旧 SQL 1064 语法错误)
+        // T04: PG 方言 rank 列用双引号标识符（原 MySQL 反引号已替换）
         async let top = seg(
-            "SELECT \(cols), r.`rank` FROM rankings_top250 r JOIN movies m ON m.id = r.movie_id ORDER BY r.`rank` LIMIT ?",
+            "SELECT \(cols), r.\"rank\" FROM rankings_top250 r JOIN movies m ON m.id = r.movie_id ORDER BY r.\"rank\" LIMIT ?",
             [.int(Int64(per))])
         let (r, e1) = await recent
         let (h, e2) = await hot
@@ -372,8 +372,8 @@ public enum Q {
             ]
         }
         let cols = await movieCols()
-        let listSql = "SELECT \(cols), r.`rank` FROM rankings_top250 r JOIN movies m ON m.id = r.movie_id" +
-            "\(w) ORDER BY r.`rank` LIMIT ? OFFSET ?"
+        let listSql = "SELECT \(cols), r.\"rank\" FROM rankings_top250 r JOIN movies m ON m.id = r.movie_id" +
+            "\(w) ORDER BY r.\"rank\" LIMIT ? OFFSET ?"
         let off = (page - 1) * per
         let yearArg: SQLValue? = yearInt.map { SQLValue.int($0) }
         let args: [SQLValue?] = w.isEmpty
@@ -701,11 +701,10 @@ public enum Q {
                     params, lane: .background)
             }
             if whereStr.isEmpty {
-                // 无筛选: information_schema 估算 (毫秒级, "约 N 部")
+                // 无筛选: PG 规划器估算 (pg_class.reltuples, 毫秒级, "约 N 部"；物化视图 browse_stats 'movies' 是刷新时的精确快照)
                 return try await Db.scalar(
                     "jdb",
-                    "SELECT TABLE_ROWS FROM information_schema.tables " +
-                        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'movies'")
+                    "SELECT reltuples::bigint AS table_rows FROM pg_class WHERE relname = 'movies'")
             }
             // R7 P2：带筛选 COUNT（数百 ms 到数秒）走 background lane + 800ms 延迟（VM 层）
             return try await Db.scalar(
@@ -1093,73 +1092,55 @@ public enum Q {
     // total → admin.tablerows。无分页；subs/types 无显式 ORDER BY（mains 在 Kotlin 侧排序）。
 
     public static func shtCategories() async throws -> [String: Any] {
+        // T04：98t 分类面板改读 PG 物化视图（facet_board / facet_cat / facet_board_type / forum_stats），
+        // 不再实时聚合最近 80000 帖派生窗口；物化视图数字滞后到下一次 refresh_facets()（说明见 approx 标记）。
+        // 原“列存在性用 Db.cols 探测”属于旧表结构兼容，PG 物化视图不调用 cols（information_schema.columns 不列物化视图）。
         let tt = await Db.tableOf("sht", "threads")
-        let win = 80000   // ★ P3.9：20000 → 80000 帖
-        // R7 P4（任务 05 G2）：三段【独立 do/catch】替代全有或全无的 try 串行 ——
-        // 任何一段抛错/列缺失只降级该段，不再整体 throw 连坐走静态兜底清空 subs/types。
-        // 列存在性用 Db.cols 探测：board 缺 → main 退化为 cat_name；type 缺 → types 空。
-        // 返回 sections 标记 {mains/subs/types/cats: ok|empty|fallback} 供 VM 判缓存完整性。
-        let have = await Db.cols("sht", tt)
-        let hasBoard = have.contains("board")
-        let hasBoardName = have.contains("board_name")
-        let hasType = have.contains("type")
+        _ = tt   // 保留 tableOf 调用（sht_ 前缀回落逻辑不变；物化视图是裸名）
         var sections: [String: String] = [:]
 
+        // 1) 主/子版：facet_board(board, board_name, c)
         var subs: [Row] = []
-        if hasBoardName || hasBoard {
-            do {
-                let mainExpr = hasBoard ? "COALESCE(NULLIF(TRIM(board), ''), cat_name)" : "cat_name"
-                let subExpr = hasBoardName ? "board_name" : "cat_name"
-                let pick = [hasBoard ? "board" : nil, hasBoardName ? "board_name" : nil, "cat_name"]
-                    .compactMap { $0 }.joined(separator: ", ")
-                subs = try await Db.query(
-                    "sht",
-                    "SELECT \(mainExpr) main, \(subExpr) name, COUNT(*) c FROM " +
-                        "(SELECT \(pick) FROM \(tt) ORDER BY tid DESC LIMIT \(win)) k " +
-                        "WHERE \(subExpr) IS NOT NULL " +
-                        "GROUP BY main, \(subExpr)",
-                    lane: .background)
-            } catch { subs = [] }
-        }
+        do {
+            subs = try await Db.query(
+                "sht",
+                "SELECT board AS main, board_name AS name, c FROM facet_board ORDER BY c DESC",
+                lane: .background)
+        } catch { subs = [] }
         sections["subs"] = subs.isEmpty ? "empty" : "ok"
 
+        // 2) cat_name：facet_cat(cat_name, c)
         var cats: [Row] = []
         do {
             cats = try await Db.query(
                 "sht",
-                "SELECT cat_name name, COUNT(*) c FROM " +
-                    "(SELECT cat_name FROM \(tt) ORDER BY tid DESC LIMIT \(win)) k " +
-                    "WHERE cat_name IS NOT NULL GROUP BY cat_name ORDER BY c DESC",
+                "SELECT cat_name AS name, c FROM facet_cat ORDER BY c DESC",
                 lane: .background)
         } catch { cats = [] }
         sections["cats"] = cats.isEmpty ? "empty" : "ok"
 
+        // 3) 子版×类型：facet_board_type(board_name, "type", c)
         var types: [Row] = []
-        if hasType && hasBoardName {
-            do {
-                types = try await Db.query(
-                    "sht",
-                    "SELECT board_name sub, `type` name, COUNT(*) c FROM " +
-                        "(SELECT board_name, `type` FROM \(tt) ORDER BY tid DESC LIMIT \(win)) k " +
-                        "WHERE `type` IS NOT NULL AND `type` != '' GROUP BY board_name, `type`",
-                    lane: .background)
-            } catch { types = [] }
-        }
+        do {
+            types = try await Db.query(
+                "sht",
+                "SELECT board_name AS sub, \"type\" AS name, c FROM facet_board_type ORDER BY c DESC",
+                lane: .background)
+        } catch { types = [] }
         sections["types"] = types.isEmpty ? "empty" : "ok"
 
+        // 4) 总帖数：forum_stats(k,c) 的 k='threads'（物化视图快照，滞后到下一次 refresh_facets）
         let total: Int64
         do {
             total = try await Db.scalar(
                 "sht",
-                "SELECT TABLE_ROWS FROM information_schema.tables " +
-                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
-                strs([tt]), lane: .background)
+                "SELECT c FROM forum_stats WHERE k = ?",
+                [.string("threads")], lane: .background)
         } catch {
             total = -1
         }
         // mains：subs 段正常时按 main 聚合后按 c 降序（Kotlin sortedByDescending 稳定 →
-        // 并列保持首现顺序）；subs 段空/失败时退化为 cats（cat_name 即 main 的退化形态，
-        // R3 问题 9 口径：board 缺失时两者恒等）
+        // 并列保持首现顺序）；subs 段空/失败时退化为 cats（cat_name 即 main 的退化形态）。
         let mains: [Row]
         if subs.isEmpty {
             mains = cats
@@ -1327,13 +1308,13 @@ public enum Q {
             params.append(.string(cat))
         }
         if !type.isEmpty {
-            ws.append("t.`type` = ?")
+            ws.append("t.\"type\" = ?")
             params.append(.string(type))
         }
         // ★ S2: 标题词走 MATCH (≥2 字); 单字无法 FTS, 忽略 (不做 10s 级全表 LIKE)
-        // ★ R8: 新库 FTS 索引 ft_threads_search = (title, `type`, board_name)；单列 MATCH 报 1191
+        // ★ R8: 新库 FTS 索引 ft_threads_search = (title, \"type\", board_name)；单列 MATCH 报 1191
         for w in ShtSearch.words(q: q) where w.count >= 2 {
-            ws.append("MATCH(t.title, t.`type`, t.board_name) AGAINST (? IN NATURAL LANGUAGE MODE)")
+            ws.append("MATCH(t.title, t.\"type\", t.board_name) AGAINST (? IN NATURAL LANGUAGE MODE)")
             params.append(.string(w))
         }
         if !dFrom.isEmpty {
@@ -1564,9 +1545,9 @@ public enum Q {
         let off = (max(1, page) - 1) * per
         let items = try await Db.query(
             "jdb",
-            "SELECT rid, `rank`, movie_id, number, movie_title, " +
+            "SELECT rid, \"rank\", movie_id, number, movie_title, " +
                 "movie_score, movie_thumb_url, user_name, score, likes_count, content, created_at " +
-                "FROM hot_reviews WHERE period = ? AND period_key = ? ORDER BY `rank` " +
+                "FROM hot_reviews WHERE period = ? AND period_key = ? ORDER BY \"rank\" " +
                 "LIMIT ? OFFSET ?",
             [.string(period), .string(key), .int(Int64(per)), .int(Int64(off))])
         return [
@@ -1607,17 +1588,17 @@ public enum Q {
         if isActor {
             items = try await Db.query(
                 "jdb",
-                "SELECT r.`rank`, a.id, a.name, a.avatar_url, a.videos_count, a.name_zht, a.gender " +
+                "SELECT r.\"rank\", a.id, a.name, a.avatar_url, a.videos_count, a.name_zht, a.gender " +
                     "FROM ranking_current r JOIN actors a ON a.id = r.entity_id " +
-                    "WHERE r.list_id = ? ORDER BY r.`rank` LIMIT ? OFFSET ?",
+                    "WHERE r.list_id = ? ORDER BY r.\"rank\" LIMIT ? OFFSET ?",
                 [.string(listId), .int(Int64(per)), .int(Int64(off))])
         } else {
             let cols = await movieCols(prefix: "m")
             items = try await Db.query(
                 "jdb",
-                "SELECT r.`rank`, r.number AS r_number, r.title AS r_title, \(cols) " +
+                "SELECT r.\"rank\", r.number AS r_number, r.title AS r_title, \(cols) " +
                     "FROM ranking_current r LEFT JOIN movies m ON m.id = r.entity_id " +
-                    "WHERE r.list_id = ? ORDER BY r.`rank` LIMIT ? OFFSET ?",
+                    "WHERE r.list_id = ? ORDER BY r.\"rank\" LIMIT ? OFFSET ?",
                 [.string(listId), .int(Int64(per)), .int(Int64(off))])
         }
         return ["items": items, "page": page, "per": per, "actor": isActor]
