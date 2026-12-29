@@ -136,19 +136,19 @@ public struct SyncConfig {
 
 /// 预热查询源（Android 侧为 SyncCoordinator 内直接 Db.query；iOS 抽成协议便于测试注入）。
 public protocol WarmSource {
-    /// SELECT $cols FROM movies m ORDER BY m.release_date DESC, m.id DESC LIMIT 1000
+    /// SELECT $cols FROM movies m ORDER BY m.release_date DESC NULLS LAST, m.id DESC NULLS LAST LIMIT 1000
     func moviesHead(batch: Int) async throws -> [Row]
-    /// SELECT ... WHERE m.release_date = ? AND m.id < ? ORDER BY m.id DESC LIMIT ?（500）
+    /// SELECT ... WHERE m.release_date = ? AND m.id < ? ORDER BY m.id DESC NULLS LAST LIMIT ?（500）
     func moviesSame(date: String, beforeId: String, batch: Int) async throws -> [Row]
-    /// SELECT ... WHERE m.release_date < ? ORDER BY m.release_date DESC, m.id DESC LIMIT ?（500）
+    /// SELECT ... WHERE m.release_date < ? ORDER BY m.release_date DESC NULLS LAST, m.id DESC NULLS LAST LIMIT ?（500）
     func moviesTail(date: String, batch: Int) async throws -> [Row]
     /// SELECT ... WHERE (m.release_date IS NULL OR m.release_date = '') ORDER BY m.id DESC LIMIT ?（500）
     func moviesNullFirst(batch: Int) async throws -> [Row]
-    /// SELECT ... WHERE (…IS NULL OR …='') AND m.id < ? ORDER BY m.id DESC LIMIT ?（500）
+    /// SELECT ... WHERE (…IS NULL OR …='') AND m.id < ? ORDER BY m.id DESC NULLS LAST LIMIT ?（500）
     func moviesNullTail(beforeId: String, batch: Int) async throws -> [Row]
     /// SELECT $cols FROM $tt ORDER BY tid DESC LIMIT ?（1000）
     func threadsFirst(batch: Int) async throws -> [Row]
-    /// SELECT $cols FROM $tt WHERE tid < ? ORDER BY tid DESC LIMIT ?（1000）
+    /// SELECT $cols FROM $tt WHERE tid < ? ORDER BY tid DESC NULLS LAST LIMIT ?（1000）
     func threads(beforeTid: Int64, batch: Int) async throws -> [Row]
     /// SELECT $cols FROM actors [WHERE id < ?] ORDER BY id DESC LIMIT ?（500）
     func actors(beforeId: String, batch: Int) async throws -> [Row]
@@ -181,39 +181,39 @@ public final class WarmDbSource: WarmSource {
     ]
 
     public static func moviesHeadSql(_ cols: String) -> String {
-        "SELECT \(cols) FROM movies m ORDER BY m.release_date DESC, m.id DESC LIMIT 1000"
+        "SELECT \(cols) FROM movies m ORDER BY m.release_date DESC NULLS LAST, m.id DESC NULLS LAST LIMIT 1000"
     }
 
     public static func moviesSameSql(_ cols: String) -> String {
-        "SELECT \(cols) FROM movies m WHERE m.release_date = ? AND m.id < ? ORDER BY m.id DESC LIMIT ?"
+        "SELECT \(cols) FROM movies m WHERE m.release_date = ? AND m.id < ? ORDER BY m.id DESC NULLS LAST LIMIT ?"
     }
 
     public static func moviesTailSql(_ cols: String) -> String {
-        "SELECT \(cols) FROM movies m WHERE m.release_date < ? ORDER BY m.release_date DESC, m.id DESC LIMIT ?"
+        "SELECT \(cols) FROM movies m WHERE m.release_date < ? ORDER BY m.release_date DESC NULLS LAST, m.id DESC NULLS LAST LIMIT ?"
     }
 
     public static func moviesNullFirstSql(_ cols: String) -> String {
-        "SELECT \(cols) FROM movies m WHERE (m.release_date IS NULL OR m.release_date = '') ORDER BY m.id DESC LIMIT ?"
+        "SELECT \(cols) FROM movies m WHERE (m.release_date IS NULL OR m.release_date = '') ORDER BY m.id DESC NULLS LAST LIMIT ?"
     }
 
     public static func moviesNullTailSql(_ cols: String) -> String {
-        "SELECT \(cols) FROM movies m WHERE (m.release_date IS NULL OR m.release_date = '') AND m.id < ? ORDER BY m.id DESC LIMIT ?"
+        "SELECT \(cols) FROM movies m WHERE (m.release_date IS NULL OR m.release_date = '') AND m.id < ? ORDER BY m.id DESC NULLS LAST LIMIT ?"
     }
 
     public static func threadsFirstSql(table: String, cols: String) -> String {
-        "SELECT \(cols) FROM \(table) ORDER BY tid DESC LIMIT ?"
+        "SELECT \(cols) FROM \(table) ORDER BY tid DESC NULLS LAST LIMIT ?"
     }
 
     public static func threadsKeysetSql(table: String, cols: String) -> String {
-        "SELECT \(cols) FROM \(table) WHERE tid < ? ORDER BY tid DESC LIMIT ?"
+        "SELECT \(cols) FROM \(table) WHERE tid < ? ORDER BY tid DESC NULLS LAST LIMIT ?"
     }
 
     public static func actorsHeadSql(_ cols: String) -> String {
-        "SELECT \(cols) FROM actors ORDER BY id DESC LIMIT ?"
+        "SELECT \(cols) FROM actors ORDER BY id DESC NULLS LAST LIMIT ?"
     }
 
     public static func actorsKeysetSql(_ cols: String) -> String {
-        "SELECT \(cols) FROM actors WHERE id < ? ORDER BY id DESC LIMIT ?"
+        "SELECT \(cols) FROM actors WHERE id < ? ORDER BY id DESC NULLS LAST LIMIT ?"
     }
 
     public static func linksSql(_ ids: [String]) -> String {

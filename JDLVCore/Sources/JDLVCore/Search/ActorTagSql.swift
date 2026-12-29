@@ -21,7 +21,7 @@ public enum ActorTagSql {
         "WHERE ma.actor_id = ?"
 
     /// 远程标签聚合固定 tiebreaker：按 tag_id 唯一分组后升序（tag_name 有历史变体，不能作分组键）。
-    public static let REMOTE_TAG_ORDER = "ORDER BY c DESC, tag_id ASC"
+    public static let REMOTE_TAG_ORDER = "ORDER BY c DESC NULLS LAST, tag_id ASC NULLS LAST"
 
     /// 离线标签聚合固定 tiebreaker：计数相同按 tag_id 升序。
     public static let LOCAL_TAG_ORDER = "ORDER BY c DESC, mt.tag_id ASC"

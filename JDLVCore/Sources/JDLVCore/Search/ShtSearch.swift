@@ -7,7 +7,7 @@ import Foundation
 //           docs/_extract/02_q_db.md §0（JRow 助手语义）、§B.24/B.26（tt/cols 由 Q 传入）。SQL / 文案 / 常量逐字。
 //
 //  - 纯数字 3~12 位 = tid 直达 (PK) —— 保留
-//  - 关键词 ≥2 字 → MATCH(title, `type`, board_name) AGAINST
+//  - 关键词 ≥2 字 → MATCH(title, \"type\", board_name) AGAINST
 //    (★ R8 新库 ft_threads_search, 旧单列 MATCH 已 1191); 空格 = AND
 //  - 单字 → "最近 5000 帖派生表内 LIKE" (UI 标注范围)
 //  - 列表骨架: 无索引列筛选 (board_name/type/cat_name) 时, 先用派生表
@@ -143,7 +143,7 @@ public enum ShtSearch {
             params.append(.string(cat))
         }
         if !type.isEmpty {
-            whereClause.append("t.`type` = ?")
+            whereClause.append("t.\"type\" = ?")
             params.append(.string(type))
         }
 
@@ -160,14 +160,14 @@ public enum ShtSearch {
                 // 单字: FTS 切不出 ngram → 最近 5000 帖派生表内 LIKE
                 derived = true
                 derivedNote = "已限定最近 \(KEYWORD_DERIVED) 帖内匹配"
-                whereClause.append("(t.title LIKE ? OR t.`type` LIKE ?)")
+                whereClause.append("(t.title LIKE ? OR t.\"type\" LIKE ?)")
                 params.append(.string("%\(ws[0])%"))
                 params.append(.string("%\(ws[0])%"))
             } else {
-                // ★ R8: 新库 FTS 索引 ft_threads_search = (title, `type`, board_name)；
+                // ★ R8: 新库 FTS 索引 ft_threads_search = (title, \"type\", board_name)；
                 //   单列 MATCH(t.title) 报 1191，必须整列清单匹配
                 for w in ws {
-                    whereClause.append("MATCH(t.title, t.`type`, t.board_name) AGAINST (? IN NATURAL LANGUAGE MODE)")
+                    whereClause.append("MATCH(t.title, t.\"type\", t.board_name) AGAINST (? IN NATURAL LANGUAGE MODE)")
                     params.append(.string(w))
                 }
             }
@@ -186,21 +186,26 @@ public enum ShtSearch {
                 return Page(items: [], covers: [:], page: page, approx: true,
                             derived: "锚点 tid 非法，已忽略该页续页请求")
             }
-            whereClause.append("(\(orderCol) < ? OR (\(orderCol) = ? AND t.tid < ?))")
-            params.append(.string(a.0))
-            params.append(.string(a.0))
-            params.append(.int(anchorTid))
+            // T05：PG 行比较元组；锚点日期为空（nil/空串）时按 NULL 尾段 id 游标（避免 NULL 比较恒 false）
+            if a.0.trimmingCharacters(in: .whitespaces).isEmpty {
+                whereClause.append("(\(orderCol) IS NULL AND t.tid < ?)")
+                params.append(.int(anchorTid))
+            } else {
+                whereClause.append("(\(orderCol), t.tid) < (?, ?)")
+                params.append(.string(a.0))
+                params.append(.int(anchorTid))
+            }
         }
         let offset = keyset ? 0 : (page - 1) * per
 
         let w = whereClause.isEmpty ? "" : " WHERE " + whereClause.joined(separator: " AND ")
         let sql = derived
             ? // ★ S12-P5: derived 分支 SELECT 全部加 t. 前缀 (JOIN 上裸列名 1052 ambiguous)
-            "SELECT \(selectCols(cols, prefixed: true)) FROM (SELECT tid FROM \(tt) ORDER BY tid DESC LIMIT \(LIST_DERIVED)) k " +
+            "SELECT \(selectCols(cols, prefixed: true)) FROM (SELECT tid FROM \(tt) ORDER BY tid DESC NULLS LAST LIMIT \(LIST_DERIVED)) k " +
                 "JOIN \(tt) t ON t.tid = k.tid\(w) " +
-                "ORDER BY \(orderCol) DESC, t.tid DESC LIMIT ? OFFSET ?"
+                "ORDER BY \(orderCol) DESC NULLS LAST, t.tid DESC NULLS LAST LIMIT ? OFFSET ?"
             : "SELECT \(cols) FROM \(tt) t\(w) " +
-                "ORDER BY \(orderCol) DESC, t.tid DESC LIMIT ? OFFSET ?"
+                "ORDER BY \(orderCol) DESC NULLS LAST, t.tid DESC NULLS LAST LIMIT ? OFFSET ?"
         let rows = try await Db.query("sht", sql, params + [.int(Int64(per)), .int(Int64(offset))])
         let covers = try await fetchCovers(
             tids: rows.map { $0.s("tid") }.filter { !$0.isEmpty })
@@ -319,21 +324,21 @@ public enum ShtSearch {
                 params.append(.string(cat))
             }
             if !type.isEmpty {
-                whereClause.append("`type` = ?")
+                whereClause.append("\"type\" = ?")
                 params.append(.string(type))
             }
             let qs = q.trimmingCharacters(in: .whitespacesAndNewlines)
             if !qs.isEmpty && !isTid(q: qs) {
                 let ws = words(q: qs)
                 if ws.count == 1 && ws[0].count == 1 {
-                    whereClause.append("(title LIKE ? OR `type` LIKE ?)")
+                    whereClause.append("(title LIKE ? OR \"type\" LIKE ?)")
                     params.append(.string("%\(ws[0])%"))
                     params.append(.string("%\(ws[0])%"))
                 } else {
                     // ★ R8: 与 list() 同口径换复合 FTS 列（count 的 WHERE 无 t. 前缀风格，
                     //   独立构造 —— R8 CI 实证此处漏改会让计数 catch 兜 -1）
                     for w in ws {
-                        whereClause.append("MATCH(title, `type`, board_name) AGAINST (? IN NATURAL LANGUAGE MODE)")
+                        whereClause.append("MATCH(title, \"type\", board_name) AGAINST (? IN NATURAL LANGUAGE MODE)")
                         params.append(.string(w))
                     }
                 }
@@ -346,7 +351,7 @@ public enum ShtSearch {
                 // B: 与列表同窗口计数 (复用同一 LIST_DERIVED 常量, 不两处写死)
                 return try await Db.scalar(
                     "sht",
-                    "SELECT COUNT(*) FROM (SELECT tid FROM \(tt) ORDER BY tid DESC LIMIT \(LIST_DERIVED)) k " +
+                    "SELECT COUNT(*) FROM (SELECT tid FROM \(tt) ORDER BY tid DESC NULLS LAST LIMIT \(LIST_DERIVED)) k " +
                         "JOIN \(tt) t ON t.tid = k.tid\(w)",
                     params)
             } else {

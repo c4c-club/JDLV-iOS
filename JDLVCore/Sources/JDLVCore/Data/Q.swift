@@ -337,14 +337,14 @@ public enum Q {
         // Android 三段各自调 movieCols()（Db.cols 有缓存 → 同一列清单），此处预取一次等价
         let cols = await movieCols()
         async let recent = seg(
-            "SELECT \(cols) FROM movies m ORDER BY release_date DESC LIMIT ?",
+            "SELECT \(cols) FROM movies m ORDER BY release_date DESC NULLS LAST, m.id DESC NULLS LAST LIMIT ?",
             [.int(Int64(per))])
         async let hot = seg(
-            "SELECT \(cols) FROM movies m ORDER BY want_watch_count DESC LIMIT ?",
+            "SELECT \(cols) FROM movies m ORDER BY want_watch_count DESC NULLS LAST, m.id DESC NULLS LAST LIMIT ?",
             [.int(Int64(per))])
         // T04: PG 方言 rank 列用双引号标识符（原 MySQL 反引号已替换）
         async let top = seg(
-            "SELECT \(cols), r.\"rank\" FROM rankings_top250 r JOIN movies m ON m.id = r.movie_id ORDER BY r.\"rank\" LIMIT ?",
+            "SELECT \(cols), r.\"rank\" FROM rankings_top250 r JOIN movies m ON m.id = r.movie_id ORDER BY r.\"rank\" NULLS LAST LIMIT ?",
             [.int(Int64(per))])
         let (r, e1) = await recent
         let (h, e2) = await hot
@@ -373,7 +373,7 @@ public enum Q {
         }
         let cols = await movieCols()
         let listSql = "SELECT \(cols), r.\"rank\" FROM rankings_top250 r JOIN movies m ON m.id = r.movie_id" +
-            "\(w) ORDER BY r.\"rank\" LIMIT ? OFFSET ?"
+            "\(w) ORDER BY r.\"rank\" NULLS LAST LIMIT ? OFFSET ?"
         let off = (page - 1) * per
         let yearArg: SQLValue? = yearInt.map { SQLValue.int($0) }
         let args: [SQLValue?] = w.isEmpty
@@ -399,14 +399,27 @@ public enum Q {
             return try await Db.query(
                 "jdb",
                 "SELECT m.year, COUNT(*) c FROM rankings_top250 r JOIN movies m ON m.id = r.movie_id " +
-                    "GROUP BY m.year ORDER BY m.year DESC")
+                    "GROUP BY m.year ORDER BY m.year DESC NULLS LAST")
         } catch { return [] }
     }
 
     // MARK: - B.11 whereOf〔私有〕（jdb）
     // 返回 (WHERE 串, 参数, 派生窗口行数?)；WHERE 串带前导空格（" WHERE "）或空串。
 
-    static func whereOf(_ f: Filters) async -> (String, [SQLValue?], Int?) {
+    /// T05：解析 f.tags 为 tag_id 列表；任一项查不到 → nil（fail-closed 1=0）。
+    static func selectedTagIds(_ f: Filters) -> [String]? {
+        let parts = f.tags.components(separatedBy: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        var ids: [String] = []
+        for x in parts {
+            guard let tid = JdbSearch.tagId(t: x) else { return nil }
+            ids.append(tid)
+        }
+        return ids
+    }
+
+    static func whereOf(_ f: Filters, includeTags: Bool = true) async -> (String, [SQLValue?], Int?) {
         let have = await Db.cols("jdb", "movies")
         var clauses: [String] = []
         var params: [SQLValue?] = []
@@ -418,7 +431,7 @@ public enum Q {
                 guard let range = DateRange.monthRange(f.year, f.month) else {
                     return (" WHERE 1=0", [], nil)
                 }
-                clauses.append("m.release_date >= ? AND m.release_date < ?")
+                clauses.append("m.release_date >= ? AND m.release_date < ? AND m.release_date <> ''")
                 params.append(.string(range.0))
                 params.append(.string(range.1))
             } else {
@@ -432,7 +445,7 @@ public enum Q {
             }
         } else if !f.month.isEmpty && f.year.isEmpty {
             // 仅月（无年）→ substr 无索引 → 派生表窗口（★ S16-06 与 COUNT 同口径）
-            clauses.append("substr(m.release_date, 6, 2) = ?")
+            clauses.append("m.release_date <> '' AND substr(m.release_date, 6, 2) = ?")
             params.append(.string(padStart2(f.month)))
             derivedWindow = DerivedWindow.of(f)
         }
@@ -461,14 +474,16 @@ public enum Q {
             params.append(.string(f.publisherId))
         }
         // 每个非空 tag：文本先经 JdbSearch.tagId 反查；查不到直接 1=0（绝不做 tag_name 全表扫）
-        for t in f.tags.components(separatedBy: ",")
-            .map({ $0.trimmingCharacters(in: .whitespaces) })
-            .filter({ !$0.isEmpty }) {
-            guard let tid = JdbSearch.tagId(t: t) else {
-                return (" WHERE 1=0", [], nil)
+        if includeTags {
+            for t in f.tags.components(separatedBy: ",")
+                .map({ $0.trimmingCharacters(in: .whitespaces) })
+                .filter({ !$0.isEmpty }) {
+                guard let tid = JdbSearch.tagId(t: t) else {
+                    return (" WHERE 1=0", [], nil)
+                }
+                clauses.append("m.id IN (SELECT movie_id FROM movie_tags WHERE tag_id = ?)")
+                params.append(.string(tid))
             }
-            clauses.append("m.id IN (SELECT movie_id FROM movie_tags WHERE tag_id = ?)")
-            params.append(.string(tid))
         }
         if f.canPlay && have.contains("can_play") {
             clauses.append("m.can_play = 1")
@@ -499,26 +514,34 @@ public enum Q {
     // MARK: - B.12 orderOf / keysetClause〔私有〕
 
     /// 排序 SQL（白名单 4 键 × 正倒序；未知 col 回退 release_date）。
+    /// T05：PG 下全部显式 NULLS LAST（MySQL 默认 DESC 空值最后，PG 默认 DESC 空值最前；ASC 也统一空值沉底以保持既有 "NULL/0 沉底" 语义）。
+    /// 每列后必须跟稳定末键 m.id（同方向），keyset 键序与 ORDER BY 完全一致。
     static func orderOf(_ col: String, _ asc: Bool) -> String {
         let d = SORT_COLS[col] ?? SORT_COLS["release_date"]!
         let dir = asc ? "ASC" : "DESC"
-        if d.col == "id" { return "m.id \(dir)" }   // 收录顺序: 单列即稳定序
-        let extraKeys = d.keys.count > 1 ? ", m.\(d.keys[1]) \(dir)" : ""
-        return "m.\(d.col) \(dir)\(extraKeys), m.id \(dir)"
+        let nulls = "NULLS LAST"
+        if d.col == "id" { return "m.id \(dir) \(nulls)" }   // 收录顺序: 单列即稳定序
+        var parts: [String] = []
+        for k in d.keys { parts.append("m.\(k) \(dir) \(nulls)") }
+        parts.append("m.id \(dir) \(nulls)")
+        return parts.joined(separator: ", ")
     }
 
-    /// keyset 子句: (c1 OP ? OR (c1 = ? AND (... AND m.id OP ?))) —— keys 与 ORDER BY 对应。
-    /// 占位符序：每个键列 2 份（OP 与 =），末位 id 1 份。
+    /// T05：keyset 行比较子句： (m.c1, ..., m.id) OP (?, ?, ...)（PG 元组比较，每键只绑定本组，不再递归 OR）。
+    /// 占位符数 == keys.count（browseRemote 的 anchor 含 keys + 末位 id 共 keys.count 个）。
     static func keysetClause(_ keys: [String], _ asc: Bool) -> String {
         let op = asc ? ">" : "<"
-        func rec(_ i: Int) -> String {
-            let c = "m.\(keys[i])"
-            if i == keys.count - 1 {
-                return "(\(c) \(op) ? OR (\(c) = ? AND m.id \(op) ?))"
-            }
-            return "(\(c) \(op) ? OR (\(c) = ? AND \(rec(i + 1))))"
-        }
-        return rec(0)
+        let cols = keys.map { "m.\($0)" }.joined(separator: ", ")
+        let phs = keys.map { _ in "?" }.joined(separator: ", ")
+        return "(\(cols)) \(op) (\(phs))"
+    }
+
+    /// T05：排序键锚点含 NULL 时行比较恒 false（PG 三值逻辑）→ 空值段专用单列游标（按 id 继续）。
+    /// 只处理首键 release_date 的 NULL/空串段（PG 在 WHERE 中 m.release_date IS NULL 与 '' 区分；
+    /// 列表里 NULL 与空串都排在最后；空日期段的游标只按 id 走）。
+    static func isNullAnchor(_ anchor: [String]?, keys: [String]) -> Bool {
+        guard let a = anchor, !a.isEmpty else { return false }
+        return a[0].trimmingCharacters(in: .whitespaces).isEmpty
     }
 
     // MARK: - B.13 browse〔公开〕（jdb）
@@ -557,16 +580,24 @@ public enum Q {
         }
     }
 
-    /// browseRemote〔私有〕：全部分支与 SQL 组装逐字。
+    /// browseRemote〔私有〕：PG 形态（T05）。
+    /// - ORDER BY 全部显式 NULLS LAST（orderOf），派生窗口 WITH k AS MATERIALIZED（按 release_date DESC NULLS LAST, id DESC NULLS LAST 取最近 N）。
+    /// - keyset：元组行比较 (m.col1,...,m.id) OP (?,...)；锚点为空日期（nil/空串）时走 NULL 尾段单列 id 游标（避免 NULL 行比较恒 false）。
+    /// - 标签：只按标签筛选且按 release_date（默认排序）时用 movie_tags t JOIN movies m ON m.id=t.movie_id + ORDER BY t.release_date DESC NULLS LAST, t.movie_id DESC；
+    ///   多标签用 t1/t2 自连接；带其它筛选时普通 FROM movies m JOIN movie_tags t ON t.movie_id=m.id。无 MySQL hint。
     static func browseRemote(
         f: Filters, page: Int, per: Int, sort: String,
         asc: Bool, anchor: [String]?
     ) async throws -> [String: Any] {
         let sd = SORT_COLS[sort] ?? SORT_COLS["release_date"]!
-        let (where0, params0, monthDerived) = await whereOf(f)
+        let (where0, params0, monthDerived) = await whereOf(f, includeTags: false)
         // ★ S16-06: 单体标签索引未解析到 → 空结果 + 明确文案（不在列表路径扫 tag_name）
         let singleMissing = f.single && [JdbSearch.tagId(t: "单体作品"), JdbSearch.tagId(t: "單體作品")]
             .compactMap { $0 }.isEmpty
+        // T05：tag 名解析（nil → fail-closed）
+        let tagIdsOpt = selectedTagIds(f)
+        let tagIds = tagIdsOpt ?? []
+        let tagFail = tagIdsOpt == nil
         var cols = await movieCols()
         // ★ S11-P2: keyset 锚点列必须在 SELECT 里（score 排序的 reviews_count）
         let colSet = Set(cols.components(separatedBy: ", ").map {
@@ -576,17 +607,13 @@ public enum Q {
         if !missing.isEmpty {
             cols += ", " + missing.map { "m.\($0)" }.joined(separator: ", ")
         }
-        // 派生表仅用于"无列筛选的纯排序"场景; 有 year/maker/tag 等筛选时直接 filesort 小集合
-        // （注意 f.month 不在 hasColumnFilter 里 → 仅月筛选仍包派生窗口）
+        // 派生表仅用于"无列筛选的纯排序"场景；有筛选时直接查（含 tag 也不再走派生）
         let hasColumnFilter = !f.year.isEmpty || !f.maker.isEmpty ||
             !f.letter.isEmpty || !f.tags.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
             f.magnet || f.cnsub || f.canPlay || f.single ||
             !f.seriesId.isEmpty || !f.directorId.isEmpty || !f.publisherId.isEmpty
         // ★ P8.1: 系列/导演/发行商反查 —— 无索引列, 默认走"最近 2 万部派生窗口";
-        //   lookup_scope=1 (设置"全库反查") 时走全表
         let unindexedLookup = !f.seriesId.isEmpty || !f.directorId.isEmpty || !f.publisherId.isEmpty
-        // TODO(P6): AppSettings.lookupScope == 1 时走全库反查；当前无设置层，
-        // 与 Android runCatching 失败兜底一致（false = 派生窗口 20000 部内）
         let scopeAll = false
         let derived = unindexedLookup
             ? !scopeAll
@@ -598,20 +625,38 @@ public enum Q {
             if derived && monthDerived != nil { return "月份筛选已限定最近 20000 部内" }
             return nil
         }()
-        // keyset: (键列 OP 锚值 ... AND id OP 锚id); 否则 OFFSET 跳页 (≤5000 行)
-        // 占位符序: 每个键列 2 份 (< 与 =), 末位 id 1 份
-        var aparams = params0
+        // T05：锚点数 == sd.keys.count（键列各 1 个，最后一个即末位 key，通常 m.id），不再每键双绑定。
+        var aparams: [SQLValue?] = params0
         var w = where0
-        let keyset = anchor != nil && anchor!.count == sd.keys.count + 1
-        if keyset {
-            let ks = keysetClause(sd.keys, asc)
-            w = where0.isEmpty ? " WHERE \(ks)" : "\(where0) AND \(ks)"
-            let a = anchor!
-            for k in 0..<(a.count - 1) {
-                aparams.append(.string(a[k]))
-                aparams.append(.string(a[k]))
+        let allTagOnly = !tagIds.isEmpty && !f.canPlay && !f.magnet && !f.cnsub && !f.single &&
+            f.year.isEmpty && f.month.isEmpty && f.maker.isEmpty && f.letter.isEmpty &&
+            f.seriesId.isEmpty && f.directorId.isEmpty && f.publisherId.isEmpty && !tagFail
+        // 只按标签且 release_date（默认）排序：t.release_date/movie_id 关系列（与 movies 触发器同步）
+        let useRelDate = allTagOnly && sd.col == "release_date" && !asc
+        // 有效游标键：排序键 + 末位 id（orderOf 必含 m.id；id 自身排序只有 1 键）
+        let effKeys = (sd.keys.last == "id") ? sd.keys : (sd.keys + ["id"])
+        let keyset = anchor != nil && anchor!.count == effKeys.count
+        let nullAnchor = keyset && effKeys.first == "release_date" &&
+            anchor![0].trimmingCharacters(in: .whitespaces).isEmpty
+        if tagFail {
+            w = " WHERE 1=0"
+        } else if keyset {
+            if nullAnchor {
+                // 空日期段：PG 行比较遇到 NULL 恒 false，改按 id/关系列单列游标（最后一段）
+                let idOp = asc ? ">" : "<"
+                let clause = useRelDate
+                    ? "t1.release_date IS NULL AND t1.movie_id \(idOp) ?"
+                    : "m.release_date IS NULL AND m.id \(idOp) ?"
+                w = where0.isEmpty ? " WHERE \(clause)" : "\(where0) AND \(clause)"
+                if let last = anchor!.last { aparams.append(.string(last)) }
+            } else {
+                // 关系表只标签排序时用 t1.release_date/t1.movie_id 等价列比较（值由触发器同步）
+                let ks = useRelDate
+                    ? "(\(effKeys.map { $0 == "id" || $0 == "movie_id" ? "t1.movie_id" : "t1.\($0)" }.joined(separator: ", "))) \(asc ? ">" : "<") (\(effKeys.map { _ in "?" }.joined(separator: ", ")))"
+                    : keysetClause(effKeys, asc)
+                w = where0.isEmpty ? " WHERE \(ks)" : "\(where0) AND \(ks)"
+                for v in anchor! { aparams.append(.string(v)) }
             }
-            aparams.append(.string(a.last!))
         }
         let rawOffset = keyset ? 0 : (page - 1) * per
         // ★ S16-08: 深 OFFSET 防御（VM 已钳一次；这里兜底 5000 行）
@@ -619,31 +664,70 @@ public enum Q {
         if offset != rawOffset {
             perfMark("browse.offset.clamp", "page=\(page) offset=\(rawOffset)")
         }
-        // 派生窗口: 反查 (无索引列) = 20000 部; 仅月 = DerivedWindow (20000); 纯排序截断 = 5000 部
+        // 派生窗口: 反查 = 20000; 仅月 = DerivedWindow; 纯排序截断 = 5000
         let derivedLimit: Int
-        if unindexedLookup {
-            derivedLimit = 20000
-        } else if let md = monthDerived {
-            derivedLimit = md
-        } else {
-            derivedLimit = 5000
-        }
+        if unindexedLookup { derivedLimit = 20000 }
+        else if let md = monthDerived { derivedLimit = md }
+        else { derivedLimit = 5000 }
         let order = orderOf(sort, asc)
-        // ★ S16-06/V11: 单体 tag_id IN 子查询会被优化器改写成 tag 驱动 + filesort
-        //   (超大标签实测 48s); 强制按 release_date 索引倒扫, 命中 40 行即停 (实测 7ms)。
-        let browseHint = f.single ? "/*+ INDEX(m idx_release) */ " : ""
+        // T05：标签联接形态
+        var fromClause = "movies m"
+        var tagWhere = ""
+        var tagParams: [SQLValue?] = []
+        var orderUse = order
+        if !tagIds.isEmpty && !tagFail {
+            // 第一个标签 t（仅标签发布日期排序时用 t 别名，否则 t1 仍可但 ORDER BY 用 m；统一用 t1..tn 避免歧义）
+            let n = tagIds.count
+            if allTagOnly {
+                // FROM movie_tags t1 JOIN movie_tags t2 ON ... JOIN movies m ON m.id = t1.movie_id WHERE t1.tag_id = ? ...
+                var joins: [String] = []
+                if n == 1 {
+                    joins.append("movie_tags t1 JOIN movies m ON m.id = t1.movie_id")
+                } else {
+                    joins.append("movie_tags t1")
+                    for idx in 2...n { joins.append("JOIN movie_tags t\(idx) ON t\(idx).movie_id = t1.movie_id AND t\(idx).tag_id = ?") }
+                    joins.append("JOIN movies m ON m.id = t1.movie_id")
+                }
+                fromClause = joins.joined(separator: " ")
+                tagWhere = "t1.tag_id = ?"
+                // t2..tn 参数先绑定顺序？占位符出现顺序：JOIN t2 ? (and t3 ...), WHERE t1.tag_id = ?。因此 params: [tagIds[1...], tagIds[0]]。
+                if n > 1 { tagParams = Array(tagIds.dropFirst()).map { .string($0) as SQLValue? } }
+                tagParams.append(.string(tagIds[0]))
+                if useRelDate {
+                    // 只标签默认排序：按关系表冗余列排序（与指南索引 idx_mtag_tag_date 匹配）；keyset 元组列名需对应 t1.release_date/t1.movie_id
+                    orderUse = "t1.release_date DESC NULLS LAST, t1.movie_id DESC NULLS LAST"
+                }
+            } else {
+                // 带其它筛选：普通 FROM movies m JOIN movie_tags t1 ON t1.movie_id=m.id ... 
+                var joins: [String] = ["movies m"]
+                joins.append("JOIN movie_tags t1 ON t1.movie_id = m.id")
+                for idx in 2...n { joins.append("JOIN movie_tags t\(idx) ON t\(idx).movie_id = m.id AND t\(idx).tag_id = ?") }
+                fromClause = joins.joined(separator: " ")
+                tagWhere = "t1.tag_id = ?"
+                if n > 1 { tagParams = Array(tagIds.dropFirst()).map { .string($0) as SQLValue? } }
+                tagParams.append(.string(tagIds[0]))
+            }
+        }
+        // 拼接 tag WHERE（tag 参数在 where0 之前还是之后？where0 占据 SQL 的 " WHERE ..."；带 tag 时原 where0 有 WHERE 关键字：需合并）
+        // 将 tagWhere 置于 SQL WHERE 最前，后接原 where0（去掉 " WHERE " 前缀）+ " AND "。
+        var extraWhere = w
+        if !tagWhere.isEmpty {
+            let wRest = extraWhere.hasPrefix(" WHERE ") ? String(extraWhere.dropFirst(7)) : ""
+            extraWhere = " WHERE " + tagWhere + (wRest.isEmpty ? "" : " AND " + wRest)
+        }
+        let allParams = tagParams + aparams
+        // T05：无 MySQL hint；派生窗口 WITH MATERIALIZED（PG 12+）
         let sql = derived
-            ? "SELECT \(browseHint)\(cols) FROM (SELECT id FROM movies ORDER BY release_date DESC LIMIT \(derivedLimit)) k " +
-                "JOIN movies m ON m.id = k.id\(w) ORDER BY \(order) LIMIT ? OFFSET ?"
-            : "SELECT \(browseHint)\(cols) FROM movies m\(w) ORDER BY \(order) LIMIT ? OFFSET ?"
-        let rows = try await Db.query("jdb", sql, aparams + [.int(Int64(per)), .int(Int64(offset))])
+            ? "WITH k AS MATERIALIZED (SELECT id FROM movies ORDER BY release_date DESC NULLS LAST, id DESC NULLS LAST LIMIT \(derivedLimit)) " +
+                "SELECT \(cols) FROM k JOIN movies m ON m.id = k.id\(extraWhere) ORDER BY \(orderUse) LIMIT ? OFFSET ?"
+            : "SELECT \(cols) FROM \(fromClause)\(extraWhere) ORDER BY \(orderUse) LIMIT ? OFFSET ?"
+        let rows = try await Db.query("jdb", sql, allParams + [.int(Int64(per)), .int(Int64(offset))])
         // 本页末行键值 → 下一页 anchor (keyset)
         var nextAnchor: [String]? = nil
         if let last = rows.last {
-            let a = sd.keys.map { last.s($0) } + [last.s("id")]
+            let a = effKeys.map { last.s($0) }
             if let lastEl = a.last, !lastEl.isEmpty { nextAnchor = a }
         }
-        // TODO(P5): Indexer.upsertMoviesAsync(rows)
         return [
             "total": Int64(-1), "items": rows, "page": page,
             "anchor": nextAnchor ?? NSNull(), "derived": note ?? "", "approx": true,
@@ -695,9 +779,9 @@ public enum Q {
                 // R7 P2：派生窗口 COUNT 可达数百 ms → background lane，不与首屏/翻页抢连接
                 return try await Db.scalar(
                     "jdb",
-                    "SELECT COUNT(*) FROM (SELECT id FROM movies " +
-                        "ORDER BY release_date DESC LIMIT \(dw)) k " +
-                        "JOIN movies m ON m.id = k.id\(whereStr)",
+                    "WITH k AS MATERIALIZED (SELECT id FROM movies " +
+                        "ORDER BY release_date DESC NULLS LAST, id DESC NULLS LAST LIMIT \(dw)) " +
+                        "SELECT COUNT(*) FROM k JOIN movies m ON m.id = k.id\(whereStr)",
                     params, lane: .background)
             }
             if whereStr.isEmpty {
@@ -860,7 +944,7 @@ public enum Q {
             }
             let whereStr = clauses.isEmpty ? "" : "WHERE " + clauses.joined(separator: " AND ")
             let sorts = actorSorts(eff)
-            let order = sorts[sort] ?? sorts["videos"] ?? "videos_count DESC"
+            let order = sorts[sort] ?? sorts["videos"] ?? "videos_count DESC NULLS LAST, id DESC NULLS LAST"
             // R7 P2 附：videos_count DESC 在 10 万行上 filesort ~1.3s（女优首屏+翻页都吃）。
             // 按 videos_count 排序时追加 WHERE videos_count > 0 缩窗：0/NULL 值本就沉底，
             // 裁掉尾部空值行不改变有效结果，且让排序可走 (merged_into, videos_count) 索引前缀。
@@ -898,12 +982,14 @@ public enum Q {
 
     /// actorSorts〔私有〕：方向内嵌在映射里（无 asc 参数）；NULL/0 值沉底。
     static func actorSorts(_ have: Set<String>) -> [String: String] {
+        // T05：PG 全部显式 NULLS LAST（含 ASC 方向与累计表达式排序；NULL/0 沉底，避免 PG 默认 DESC 空值置顶）
         let all: [(String, String)] = [
-            ("videos", "videos_count DESC"), ("popularity", "popularity DESC"),
-            ("name", "name ASC"),
-            ("debut", "(debut IS NULL OR debut=''), debut ASC"),
-            ("avg_all", "(avg_score_all IS NULL OR avg_score_all=0), avg_score_all DESC"),
-            ("avg_solo", "(avg_score_solo IS NULL OR avg_score_solo=0), avg_score_solo DESC"),
+            ("videos", "videos_count DESC NULLS LAST, id DESC NULLS LAST"),
+            ("popularity", "popularity DESC NULLS LAST, id DESC NULLS LAST"),
+            ("name", "name ASC NULLS LAST, id ASC NULLS LAST"),
+            ("debut", "(debut IS NULL OR debut=''), debut ASC NULLS LAST, id ASC NULLS LAST"),
+            ("avg_all", "(avg_score_all IS NULL OR avg_score_all=0), avg_score_all DESC NULLS LAST, id DESC NULLS LAST"),
+            ("avg_solo", "(avg_score_solo IS NULL OR avg_score_solo=0), avg_score_solo DESC NULLS LAST, id DESC NULLS LAST"),
         ]
         var out: [String: String] = [:]
         for (k, v) in all {
@@ -1003,21 +1089,33 @@ public enum Q {
                 "jdb",
                 ActorTagSql.remoteCount(tagged: !tagId.isEmpty),
                 ActorTagSql.remoteParams(mainId, tagId).map { SQLValue.string($0) as SQLValue? })
-            var w = " WHERE ma.actor_id = ?"
             var params: [SQLValue?] = [.string(mainId)]
-            if !tagId.isEmpty {
-                w += " AND m.id IN (SELECT movie_id FROM movie_tags WHERE tag_id = ?)"
-                params.append(.string(tagId))
-            }
-            params.append(.int(Int64(per)))
-            params.append(.int(Int64((page - 1) * per)))
             let cols = await movieCols()
-            let items = try await Db.query(
-                "jdb",
-                "SELECT \(cols) FROM movies m " +
-                    "JOIN movie_actors ma ON ma.movie_id = m.id\(w) " +
-                    "ORDER BY \(orderOf(sort, asc)) LIMIT ? OFFSET ?",
-                params)
+            let items: [Row]
+            let order = orderOf(sort, asc)
+            if tagId.isEmpty {
+                // T05：女优单独筛选 — 从 movie_actors a 关系表 JOIN movies m（单个查询、走 idx_mact_actor_date）
+                params.append(.int(Int64(per)))
+                params.append(.int(Int64((page - 1) * per)))
+                // 单条件时关系表 release_date 与 movie_id 冗余列与 m 值同步；保留 orderOf 的 PG 稳定排序
+                items = try await Db.query(
+                    "jdb",
+                    "SELECT \(cols) FROM movie_actors a JOIN movies m ON m.id = a.movie_id " +
+                        "WHERE a.actor_id = ? ORDER BY \(order) LIMIT ? OFFSET ?",
+                    params)
+            } else {
+                // 带标签筛选：movies m + 女优/标签 IN 子查询形态，避免驱动关系表后过滤
+                var w = " WHERE m.id IN (SELECT movie_id FROM movie_actors WHERE actor_id = ?)"
+                params.append(.string(tagId))
+                w += " AND m.id IN (SELECT movie_id FROM movie_tags WHERE tag_id = ?)"
+                params.append(.int(Int64(per)))
+                params.append(.int(Int64((page - 1) * per)))
+                items = try await Db.query(
+                    "jdb",
+                    "SELECT \(cols) FROM movies m\(w) " +
+                        "ORDER BY \(order) LIMIT ? OFFSET ?",
+                    params)
+            }
             return ["actor": jrow(a), "total": count, "items": items, "page": page]
         } catch {
             perfMark("db.err", String(ErrText.of(error).prefix(80)))
@@ -1104,7 +1202,7 @@ public enum Q {
         do {
             subs = try await Db.query(
                 "sht",
-                "SELECT board AS main, board_name AS name, c FROM facet_board ORDER BY c DESC",
+                "SELECT board AS main, board_name AS name, c FROM facet_board ORDER BY c DESC NULLS LAST",
                 lane: .background)
         } catch { subs = [] }
         sections["subs"] = subs.isEmpty ? "empty" : "ok"
@@ -1114,7 +1212,7 @@ public enum Q {
         do {
             cats = try await Db.query(
                 "sht",
-                "SELECT cat_name AS name, c FROM facet_cat ORDER BY c DESC",
+                "SELECT cat_name AS name, c FROM facet_cat ORDER BY c DESC NULLS LAST",
                 lane: .background)
         } catch { cats = [] }
         sections["cats"] = cats.isEmpty ? "empty" : "ok"
@@ -1124,7 +1222,7 @@ public enum Q {
         do {
             types = try await Db.query(
                 "sht",
-                "SELECT board_name AS sub, \"type\" AS name, c FROM facet_board_type ORDER BY c DESC",
+                "SELECT board_name AS sub, \"type\" AS name, c FROM facet_board_type ORDER BY c DESC NULLS LAST",
                 lane: .background)
         } catch { types = [] }
         sections["types"] = types.isEmpty ? "empty" : "ok"
@@ -1333,7 +1431,7 @@ public enum Q {
             let rows = try await Db.query(
                 "sht",
                 "SELECT t.tid, t.title, t.post_date, t.board_name FROM \(tt) t " +
-                    "WHERE \(w) ORDER BY t.post_date DESC LIMIT ? OFFSET ?",
+                    "WHERE \(w) ORDER BY t.post_date DESC NULLS LAST, t.tid DESC NULLS LAST LIMIT ? OFFSET ?",
                 params + [.int(Int64(limit)), .int(Int64(offset))])
             if rows.isEmpty { break }
             offset += limit
@@ -1440,7 +1538,7 @@ public enum Q {
         let off = (max(1, page) - 1) * per
         let items = try await Db.query(
             "jdb",
-            "SELECT \(cols) FROM articles\(w) ORDER BY released_at DESC LIMIT ? OFFSET ?",
+            "SELECT \(cols) FROM articles\(w) ORDER BY released_at DESC NULLS LAST, id DESC NULLS LAST LIMIT ? OFFSET ?",
             args + [.int(Int64(per)), .int(Int64(off))])
         return ["items": items, "total": total, "page": page, "per": per]
     }
@@ -1468,7 +1566,7 @@ public enum Q {
             return try await Db.query(
                 "jdb",
                 "SELECT am.movie_id, am.number, am.title, am.score, am.release_date, " +
-                    "am.thumb_url FROM article_movies am WHERE am.article_id = ? ORDER BY am.position",
+                    "am.thumb_url FROM article_movies am WHERE am.article_id = ? ORDER BY am.position NULLS LAST",
                 strs([aid]))
         } catch { return [] }
     }
@@ -1483,7 +1581,7 @@ public enum Q {
             return try await Db.query(
                 "jdb",
                 "SELECT category_id, category_name, COUNT(*) n FROM articles " +
-                    "WHERE category_id IS NOT NULL GROUP BY category_id, category_name ORDER BY n DESC")
+                    "WHERE category_id IS NOT NULL GROUP BY category_id, category_name ORDER BY n DESC NULLS LAST")
         } catch { return [] }
     }
 
@@ -1496,7 +1594,7 @@ public enum Q {
             return try await Db.query(
                 "jdb",
                 "SELECT period_key FROM hot_reviews WHERE period = ? " +
-                    "GROUP BY period_key ORDER BY period_key DESC",
+                    "GROUP BY period_key ORDER BY period_key DESC NULLS LAST",
                 strs([period])).map { $0.s("period_key") }
         } catch { return [] }
     }
@@ -1511,7 +1609,7 @@ public enum Q {
                 "jdb",
                 "SELECT a.id, a.title, a.cover_url, a.cover_path, a.released_at, " +
                     "a.category_name FROM article_movies am JOIN articles a ON a.id = am.article_id " +
-                    "WHERE am.movie_id = ? ORDER BY a.released_at DESC",
+                    "WHERE am.movie_id = ? ORDER BY a.released_at DESC NULLS LAST",
                 strs([mid]))
         } catch { return [] }
     }
@@ -1547,7 +1645,7 @@ public enum Q {
             "jdb",
             "SELECT rid, \"rank\", movie_id, number, movie_title, " +
                 "movie_score, movie_thumb_url, user_name, score, likes_count, content, created_at " +
-                "FROM hot_reviews WHERE period = ? AND period_key = ? ORDER BY \"rank\" " +
+                "FROM hot_reviews WHERE period = ? AND period_key = ? ORDER BY \"rank\" NULLS LAST, rid DESC NULLS LAST " +
                 "LIMIT ? OFFSET ?",
             [.string(period), .string(key), .int(Int64(per)), .int(Int64(off))])
         return [
@@ -1571,7 +1669,7 @@ public enum Q {
                 "SELECT l.id, l.family, l.label, l.sort_order, COUNT(r.entity_id) items " +
                     "FROM ranking_lists l LEFT JOIN ranking_current r ON r.list_id = l.id " +
                     "WHERE l.enabled = 1 " +
-                    "GROUP BY l.id, l.family, l.sort_order, l.label ORDER BY l.sort_order",
+                    "GROUP BY l.id, l.family, l.sort_order, l.label ORDER BY l.sort_order ASC NULLS LAST",
                 lane: .background)
         } catch { return [] }
     }
@@ -1590,7 +1688,7 @@ public enum Q {
                 "jdb",
                 "SELECT r.\"rank\", a.id, a.name, a.avatar_url, a.videos_count, a.name_zht, a.gender " +
                     "FROM ranking_current r JOIN actors a ON a.id = r.entity_id " +
-                    "WHERE r.list_id = ? ORDER BY r.\"rank\" LIMIT ? OFFSET ?",
+                    "WHERE r.list_id = ? ORDER BY r.\"rank\" NULLS LAST, a.id DESC NULLS LAST LIMIT ? OFFSET ?",
                 [.string(listId), .int(Int64(per)), .int(Int64(off))])
         } else {
             let cols = await movieCols(prefix: "m")
@@ -1598,7 +1696,7 @@ public enum Q {
                 "jdb",
                 "SELECT r.\"rank\", r.number AS r_number, r.title AS r_title, \(cols) " +
                     "FROM ranking_current r LEFT JOIN movies m ON m.id = r.entity_id " +
-                    "WHERE r.list_id = ? ORDER BY r.\"rank\" LIMIT ? OFFSET ?",
+                    "WHERE r.list_id = ? ORDER BY r.\"rank\" NULLS LAST, m.id DESC NULLS LAST LIMIT ? OFFSET ?",
                 [.string(listId), .int(Int64(per)), .int(Int64(off))])
         }
         return ["items": items, "page": page, "per": per, "actor": isActor]

@@ -328,7 +328,7 @@ public enum JdbSearch {
             let rows = try await Db.query(
                 "jdb",
                 "SELECT \(cols) FROM movies m WHERE m.number LIKE ? " +
-                    "ORDER BY m.number, m.id LIMIT ? OFFSET ?",
+                    "ORDER BY m.number ASC NULLS LAST, m.id ASC NULLS LAST LIMIT ? OFFSET ?",
                 [.string(p), .int(Int64(per)), .int(Int64(offset))])
             return Page(items: rows, page: page, approx: true)
 
@@ -338,7 +338,7 @@ public enum JdbSearch {
             let rows = try await Db.query(
                 "jdb",
                 "SELECT \(cols) FROM movies m WHERE m.number LIKE ? " +
-                    "ORDER BY m.number, m.id LIMIT ? OFFSET ?",
+                    "ORDER BY m.number ASC NULLS LAST, m.id ASC NULLS LAST LIMIT ? OFFSET ?",
                 [.string(p), .int(Int64(per)), .int(Int64(offset))])
             return Page(items: rows, page: page, approx: true)
 
@@ -360,7 +360,7 @@ public enum JdbSearch {
                 "jdb",
                 "SELECT \(cols) FROM movies m WHERE m.id IN " +
                     "(SELECT movie_id FROM movie_tags WHERE tag_id = ?) " +
-                    "ORDER BY m.release_date DESC, m.id DESC LIMIT ? OFFSET ?",
+                    "ORDER BY m.release_date DESC NULLS LAST, m.id DESC NULLS LAST LIMIT ? OFFSET ?",
                 [.string(tid), .int(Int64(per)), .int(Int64(offset))])
             return Page(items: rows, page: page, approx: true)
 
@@ -389,7 +389,7 @@ public enum JdbSearch {
         let rows = try await Db.query(
             "jdb",
             "SELECT \(cols) FROM movies m WHERE m.number = ? OR m.number LIKE ? " +
-                "ORDER BY m.release_date DESC, m.id DESC LIMIT ? OFFSET ?",
+                "ORDER BY m.release_date DESC NULLS LAST, m.id DESC NULLS LAST LIMIT ? OFFSET ?",
             [.string(norm), .string(prefix), .int(Int64(per)), .int(Int64(offset))])
         return Page(items: rows, page: page, approx: true, derived: "精确匹配 · 番号/前缀")
     }
@@ -400,9 +400,9 @@ public enum JdbSearch {
     ) async throws -> Page {
         let rows = try await Db.query(
             "jdb",
-            "SELECT \(cols) FROM (SELECT id FROM movies ORDER BY release_date DESC LIMIT \(DERIVED_LIMIT)) k " +
+            "SELECT \(cols) FROM (SELECT id FROM movies ORDER BY release_date DESC NULLS LAST, id DESC NULLS LAST LIMIT \(DERIVED_LIMIT)) k " +
                 "JOIN movies m ON m.id = k.id WHERE m.title LIKE ? " +
-                "ORDER BY m.release_date DESC, m.id DESC LIMIT ? OFFSET ?",
+                "ORDER BY m.release_date DESC NULLS LAST, m.id DESC NULLS LAST LIMIT ? OFFSET ?",
             [.string("%\(q)%"), .int(Int64(per)), .int(Int64(offset))])
         return Page(items: rows, page: page, approx: true,
                     derived: "精确匹配 · 已限定最近 \(DERIVED_LIMIT) 部内")
@@ -426,7 +426,7 @@ public enum JdbSearch {
             "jdb",
             "SELECT \(cols) FROM movies m WHERE m.id IN " +
                 "(SELECT movie_id FROM movie_actors WHERE actor_id IN (\(ph))) " +
-                "ORDER BY m.release_date DESC, m.id DESC LIMIT ? OFFSET ?",
+                "ORDER BY m.release_date DESC NULLS LAST, m.id DESC NULLS LAST LIMIT ? OFFSET ?",
             svals(ids) + [.int(Int64(per)), .int(Int64(offset))])
         return Page(items: rows, page: page, approx: true)
     }
@@ -456,9 +456,9 @@ public enum JdbSearch {
         let param = exact ? q : "%\(q)%"
         let rows = try await Db.query(
             "jdb",
-            "SELECT \(cols) FROM (SELECT id FROM movies ORDER BY release_date DESC LIMIT \(DERIVED_LIMIT)) k " +
+            "SELECT \(cols) FROM (SELECT id FROM movies ORDER BY release_date DESC NULLS LAST, id DESC NULLS LAST LIMIT \(DERIVED_LIMIT)) k " +
                 "JOIN movies m ON m.id = k.id WHERE \(cond) " +
-                "ORDER BY m.release_date DESC, m.id DESC LIMIT ? OFFSET ?",
+                "ORDER BY m.release_date DESC NULLS LAST, m.id DESC NULLS LAST LIMIT ? OFFSET ?",
             [.string(param), .int(Int64(per)), .int(Int64(offset))])
         return Page(items: rows, page: page, approx: true,
                     derived: "已限定最近 \(DERIVED_LIMIT) 部内系列匹配")
@@ -477,7 +477,7 @@ public enum JdbSearch {
                 // ★ R8: 新库 FTS 索引 ft_movies_title = (title, origin_title)；旧 (title, number) 已删
                 "SELECT \(cols) FROM movies m WHERE MATCH(m.title, m.origin_title) " +
                     "AGAINST (? IN BOOLEAN MODE) " +
-                    "ORDER BY m.release_date DESC, m.id DESC LIMIT ? OFFSET ?",
+                    "ORDER BY m.release_date DESC NULLS LAST, m.id DESC NULLS LAST LIMIT ? OFFSET ?",
                 [.string(b), .int(Int64(per)), .int(Int64(offset))])
             if rows == nil {
                 perfSink?("db.fts", "TIMEOUT \(FTS_TIMEOUT_MS)ms b=\(b)")
@@ -511,9 +511,9 @@ public enum JdbSearch {
         }
         let rows = try await Db.query(
             "jdb",
-            "SELECT \(cols) FROM (SELECT id FROM movies ORDER BY release_date DESC LIMIT \(DERIVED_LIMIT)) k " +
+            "SELECT \(cols) FROM (SELECT id FROM movies ORDER BY release_date DESC NULLS LAST, id DESC NULLS LAST LIMIT \(DERIVED_LIMIT)) k " +
                 "JOIN movies m ON m.id = k.id WHERE \(clauses) " +
-                "ORDER BY m.release_date DESC, m.id DESC LIMIT ? OFFSET ?",
+                "ORDER BY m.release_date DESC NULLS LAST, m.id DESC NULLS LAST LIMIT ? OFFSET ?",
             params + [.int(Int64(per)), .int(Int64(offset))])
         return Page(items: rows, page: page, approx: true,
                     derived: "已限定最近 \(DERIVED_LIMIT) 部（本地索引未就绪）")
@@ -542,7 +542,7 @@ public enum JdbSearch {
             "jdb",
             "SELECT \(cols) FROM movies m WHERE m.id IN " +
                 "(SELECT movie_id FROM movie_actors WHERE actor_id IN (\(ph))) " +
-                "ORDER BY m.release_date DESC, m.id DESC LIMIT ? OFFSET ?",
+                "ORDER BY m.release_date DESC NULLS LAST, m.id DESC NULLS LAST LIMIT ? OFFSET ?",
             svals(ids) + [.int(Int64(per)), .int(Int64(offset))])
         return Page(items: rows, page: page, approx: true)
     }
@@ -552,10 +552,10 @@ public enum JdbSearch {
     /// 三路 UNION 文本（search.allSearch 与 count 的 else 分支共用同一构造, 避免漂移）
     /// ★ R8: FTS 路 MATCH 列换新索引 ft_movies_title = (title, origin_title)
     private static func unionAll() -> String {
-        "(SELECT m.id FROM movies m WHERE m.number LIKE ? ORDER BY m.number LIMIT 400) " +
+        "(SELECT m.id FROM movies m WHERE m.number LIKE ? ORDER BY m.number ASC NULLS LAST LIMIT 400) " +
             "UNION DISTINCT " +
             "(SELECT m.id FROM movies m WHERE MATCH(m.title, m.origin_title) AGAINST (? IN BOOLEAN MODE) " +
-            "ORDER BY m.release_date DESC LIMIT 400) " +
+            "ORDER BY m.release_date DESC NULLS LAST, m.id DESC NULLS LAST LIMIT 400) " +
             "UNION DISTINCT " +
             "(SELECT m.id FROM movies m JOIN movie_actors ma ON ma.movie_id = m.id " +
             "JOIN actors a ON a.id = ma.actor_id WHERE a.name LIKE ? LIMIT 400)"
@@ -570,7 +570,7 @@ public enum JdbSearch {
         let b = booleanQuery(words(q: q))
         let union = unionAll()
         let ids = try await ftsQueryOrNull(
-            "SELECT id FROM (\(union)) u ORDER BY id LIMIT 1600",
+            "SELECT id FROM (\(union)) u ORDER BY id ASC NULLS LAST LIMIT 1600",
             [.string(p), .string(b), .string(p)])
         if ids == nil {
             perfSink?("db.fts", "TIMEOUT(all) \(FTS_TIMEOUT_MS)ms b=\(b)")
@@ -597,7 +597,7 @@ public enum JdbSearch {
         let rows = try await Db.query(
             "jdb",
             "SELECT \(cols) FROM movies m WHERE m.id IN (\(ph)) " +
-                "ORDER BY m.release_date DESC, m.id DESC LIMIT ? OFFSET ?",
+                "ORDER BY m.release_date DESC NULLS LAST, m.id DESC NULLS LAST LIMIT ? OFFSET ?",
             svals(ids) + [.int(Int64(per)), .int(Int64(offset))])
         return Page(items: rows, page: page, approx: true, derived: derived)
     }
@@ -687,7 +687,7 @@ public enum JdbSearch {
             }
             return try await Db.scalar(
                 "jdb",
-                "SELECT COUNT(*) FROM (SELECT id FROM movies ORDER BY release_date DESC LIMIT \(DERIVED_LIMIT)) k " +
+                "SELECT COUNT(*) FROM (SELECT id FROM movies ORDER BY release_date DESC NULLS LAST, id DESC NULLS LAST LIMIT \(DERIVED_LIMIT)) k " +
                     "JOIN movies m ON m.id = k.id WHERE \(clauses)",
                 params)
         } catch {
