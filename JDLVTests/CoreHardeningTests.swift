@@ -48,8 +48,8 @@ final class CoreHardeningTests: XCTestCase {
         AppBootstrap.injectRuntime()
 
         // 精确可执行的只读标量查询（列序实现回归）
-        let rows = try await Db.query("jdb", "SELECT COUNT(*) AS c FROM movies m WHERE m.id IS NOT NULL")
-        XCTAssertGreaterThan(rows.first?.i("c") ?? 0, 0, "fixture 应含预置影片，标量列序读取回归")
+        let n = try await Db.scalar("jdb", "SELECT COUNT(*) FROM movies m WHERE m.id IS NOT NULL")
+        XCTAssertGreaterThan(n, 0, "fixture 应含预置影片，标量按结果集首列读取")
     }
 
     // MARK: tablesStrict 类型化错误
